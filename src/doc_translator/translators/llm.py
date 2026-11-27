@@ -290,7 +290,10 @@ class LLMTranslator:
             names = {n: local for n, local in self._cast_names.items() if n not in things}
             names.update(self._short_forms(names, texts))
             written = names_written(list(names), texts)
-            local = {form: names[name] for form, name in written.items()}
+            # Written without its article ("THE HUMAN TORCH": "HUMAN TORCH"),
+            # a name is translated without one ("O TOCHA HUMANA" would be
+            # "O O TOCHA HUMANA").
+            local = {form: re.sub(r"^(?:o|a|os|as)\s+", "", names[name], flags=re.I) if not re.match(r"(?:the|a|an)\s", form, re.I) else names[name] for form, name in written.items()}
             keep = [form for form, name in local.items() if _fold(form) == _fold(name)]
             terms = {form: name.upper() if form.isupper() else name for form, name in local.items() if _fold(form) != _fold(name)}
             log.info("Characters' names kept: %s; written as the editions do: %s", keep, terms)
@@ -1277,11 +1280,11 @@ def names_written(names: list[str], texts: list[str]) -> dict[str, str]:
     left out ("the Torch": "TORCH"), a hyphen or a space between its words
     either way, or none after a period ("SPIDER MAN", "DR.OCTOPUS", as the
     OCR reads "SPIDER-MAN" and "DR. OCTOPUS"). Names the texts do not have
-    are left out."""
+    are left out. The name is given back as in `names`, its article too."""
     found: dict[str, tuple[str, str]] = {}
     for name in names:
-        name = re.sub(r"^(?:the|a|an)\s+", "", name.strip(), flags=re.I)
-        words = re.findall(r"[^\W_]+(?:['’.][^\W_]+)*\.?", name)
+        bare = re.sub(r"^(?:the|a|an)\s+", "", name.strip(), flags=re.I)
+        words = re.findall(r"[^\W_]+(?:['’.][^\W_]+)*\.?", bare)
         if not words:
             continue
         pattern = re.compile(r"(?<![\w-])" + r"[\s-]*".join(re.escape(w) for w in words) + r"(?![\w-])", re.I)

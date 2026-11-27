@@ -765,13 +765,14 @@ def test_the_characters_names_are_written_as_the_editions_do():
     texts = ["Spider Man is a joke!", "The Torch spoke today!", "It's Spider-Man, Peter Parker!", "The governor asked."]
     cast = {"characters": [
         {"name": "Spider-Man", "local": "Homem-Aranha", "gender": "male", "aliases": [{"written": "Peter Parker", "local": "Peter Parker"}], "proper_name": True, "about": "the hero"},
-        {"name": "Human Torch", "local": "Tocha Humana", "gender": "male", "aliases": [], "proper_name": True, "about": "a hero"},
+        # Listed with its article: the texts' "Torch" is still its short form.
+        {"name": "The Human Torch", "local": "O Tocha Humana", "gender": "male", "aliases": [], "proper_name": True, "about": "a hero"},
         {"name": "the Governor", "local": "o Governador", "gender": "male", "aliases": [], "proper_name": False, "about": "asks for help"},
     ]}
     answer = ["Homem-Aranha é uma piada!", "O Tocha falou hoje!", "É o Homem-Aranha, Peter Parker!", "O governador pediu."]
     llm = FakeLLM([json.dumps(cast), json.dumps({"translations": answer})])
     llm.cast = True
-    llm.reference = {"The torch.": "A tocha.", "Spider-Man": "Homem-Aranha", "Human Torch": "Tocha Humana", **dict(zip(texts, answer))}
+    llm.reference = {"The torch.": "A tocha.", "Spider-Man": "Homem-Aranha", "The Human Torch": "O Tocha Humana", **dict(zip(texts, answer))}
     result = llm.translate_units([Unit(t, kind="balloon") for t in texts])
     assert [r.text for r in result] == answer  # no retry: the names are as the editions write them
     batch = next(p for p in llm.prompts if "JSON array" in p[-1]["content"])
