@@ -104,9 +104,10 @@ Terms, each with an example of use:
 {terms}"""
 # A comic's repeated phrases (ADR 0008): names or words?
 NAMES_PROMPT = """These phrases recur in a comic book's balloons. For each, say \
-whether it is a NAME (of a character, place, team, organization or named \
-thing) or common WORDS.
+whether it is a PERSON's own name (first name, surname), the NAME of a \
+character, place, team, organization or named thing, or common WORDS.
 Answer one line per phrase, in the same order, as:
+Peter Parker => PERSON
 Doctor Doom => NAME
 Secret Formula => WORDS
 
@@ -137,32 +138,46 @@ ambiguous words have in it. No preamble.
 # are. Without it the model wrote "A SUPER-HERÓI" for Spider-Man.
 CAST_PROMPT = """Below is part {part} of {parts} of a comic book's text \
 (speech balloons and captions, in reading order). List its characters, \
-those who appear and those who are named, adding to the list so far: for \
-each, the name as written, the gender ("male", "female", "group" or \
-"unknown"), the other names the text calls them by, as written (a short \
-form, a nickname, a title with the name), and in a few words who they are \
-(their role), and whether the name is a proper name ("Spider-Man", "Aunt \
-May": true) or only a role or a description ("the governor", "a guard": \
-false). Keep the entries of the list so far, completing them.
-Answer with {{"characters": [{{"name": "...", "gender": "...", "aliases": ["..."], "proper_name": true, "about": "..."}}]}}.
+those who appear and those who are named, and the teams and newspapers it \
+names, adding to the list so far: for each, the name as written; the name \
+{target} editions of the comic give it ("local"; for a famous character, \
+the name its {target} readers know; a person's own name, as written: \
+"Peter Parker"); the gender ("male", "female", "group" or "unknown"); the \
+other names the text calls them by (a short form, a nickname, a title with \
+the name), each as written and as {target} editions write it; in a few \
+words who they are (their role); and whether the name is a proper name \
+("Spider-Man", "Aunt May": true) or only a role or a description ("the \
+governor", "a guard": false). Keep the entries of the list so far, \
+completing them.
+List also the story's own words for its things that recur (a character's \
+powers, devices, weapons: "spider sense", "web", "mechanical arms"), each \
+as written and as {target} editions of the comic translate it, to write \
+them alike in every balloon.
+Answer with {{"characters": [{{"name": "...", "local": "...", "gender": "...", "aliases": [{{"written": "...", "local": "..."}}], "proper_name": true, "about": "..."}}], "terms": [{{"written": "...", "local": "..."}}]}}.
 
 List so far:
 {known}
+{terms}
 
 Text:
 {text}"""
 CAST_CHARS = 6000  # text read per call
+STORY_TERM_USES = 2  # a word of the story is used this many times at least
 CAST_SIZE = 25  # characters kept in the list
 
 
 # Balloons read from a comic's pages (ADR 0008).
 COMIC_STYLE = (
     "The texts are a comic book's speech balloons, thought balloons and narration captions, in "
-    "reading order. Translate speech as natural, colloquial {target} dialogue, as {target} comics "
-    "do: short and lively, keeping exclamations and the tone; captions as narration. Keep the names "
-    "of characters, places and teams as in the original. Words for a character (hero, villain, "
-    "adjectives, articles) agree with the character's gender. The texts come from OCR: a letter may be "
-    "misread (\"L MUST\" for \"I MUST\")."
+    "reading order. Translate speech as the spoken {target} of {target} comics: natural and "
+    "colloquial, short and lively, keeping exclamations and the tone; captions as narration. Say "
+    "what an idiom or slang means, as a {target} speaker would say it, never word for word. Write no "
+    "more than the original says: a balloon has no room for more. Write the names of characters, "
+    "teams and newspapers as {target} editions of comics do (the list of characters gives them), and "
+    "people's own names as in the original. Words for a character (hero, villain, adjectives, "
+    "articles) agree with the character's gender. The texts come from OCR: a letter may be misread "
+    "(\"L MUST\" for \"I MUST\"), and words wrongly joined or split (\"CARELESS\" for \"CARE LESS\", "
+    "\"MACK ERAL\" for \"MACKEREL\"): read them as the sentence means them."
 )
 
 BATCH_PROMPT = """Translate each item of the JSON array below into \
@@ -208,7 +223,13 @@ class LLMTranslator:
         # (ADR 0008).
         self._references: dict[str, str] = {}
         # The comic's characters' names, as the cast sheet gives them.
-        self._cast_names: list[str] = []
+        # Each name of a character, as written -> as the target language's
+        # editions write it.
+        self._cast_names: dict[str, str] = {}
+        # The story's own words for its things, as written -> translated
+        # ("web" -> "teia"), from the cast sheet's reading.
+        self._story_terms: dict[str, str] = {}
+        self._capitals = False
         self._brief = ""
         self._names = ""
         self._kept_words: set[str] = set()
@@ -243,6 +264,9 @@ class LLMTranslator:
             cast = self._cast([u.text for u in units if u.kind == "balloon"])
             self._brief = "\n".join(part for part in (self._format(COMIC_STYLE), cast, self._brief) if part)
             self._comic = True
+            # Lettered in capitals, the whole comic: the OCR reads some
+            # letters small ("ow!", "GOT You!").
+            self._capitals = _upper_share(" ".join(u.text for u in units if u.kind == "balloon")) >= COMIC_CAPITALS
             # Agreement the model gets wrong and cannot see (ADR 0008).
             self._grammar = self._load_grammar()
             self._context_units, self._following_units = STORY_CONTEXT, STORY_FOLLOWING
@@ -262,14 +286,27 @@ class LLMTranslator:
             # As the cast sheet writes them: the OCR's "SPIDER MAN" and
             # "DR.OCTOPUS" are "SPIDER-MAN" and "DR. OCTOPUS".
             texts = [u.text for u in units]
-            things = self._things(self._cast_names, texts)
-            names = [n for n in self._cast_names if n not in things]
-            written = names_written([*names, *short_forms(names, texts)], texts)
-            keep = [form for form, name in written.items() if form.lower() == name.lower()]
-            terms = {form: name.upper() if form.isupper() else name for form, name in written.items() if form.lower() != name.lower()}
-            log.info("Characters' names kept: %s; written as the cast sheet does: %s", keep, terms)
+            things = self._things(list(self._cast_names), texts)
+            names = {n: local for n, local in self._cast_names.items() if n not in things}
+            names.update(self._short_forms(names, texts))
+            written = names_written(list(names), texts)
+            local = {form: names[name] for form, name in written.items()}
+            keep = [form for form, name in local.items() if _fold(form) == _fold(name)]
+            terms = {form: name.upper() if form.isupper() else name for form, name in local.items() if _fold(form) != _fold(name)}
+            log.info("Characters' names kept: %s; written as the editions do: %s", keep, terms)
             glossary = glossary.merged(Glossary(keep=keep, terms=terms))
             glossary.keep[:] = [k for k in glossary.keep if k.lower() not in {t.lower() for t in terms}]
+        if self._story_terms:
+            # Written alike in every balloon: the model wrote Doctor
+            # Octopus' arms "BRAÇOS" and "MÃOS", and left "WEB" in English.
+            # Words a text uses once tell nothing of a story's habits.
+            texts = [u.text for u in units]
+            forms = names_written(list(self._story_terms), texts)
+            uses = {name: sum(len(re.findall(rf"(?<![\w-]){re.escape(form)}(?![\w-])", t, re.I)) for t in texts for form, n in forms.items() if n == name) for name in self._story_terms}
+            story = {form: self._story_terms[name] for form, name in forms.items() if uses[name] >= STORY_TERM_USES and form.lower() not in {k.lower() for k in glossary.kept()}}
+            story = {form: local.upper() if form.isupper() else local for form, local in story.items()}
+            log.info("Words of the story: %s", story)
+            glossary = glossary.merged(Glossary(terms=story))
         glossary = glossary.merged(self.user_glossary)
         if self._comic:
             self._references = self._reference_translations([u.text for u in units if u.kind == "balloon"], glossary)
@@ -318,6 +355,24 @@ class LLMTranslator:
             log.info("Named as characters but translated as things: %s", sorted(found))
         return found
 
+    def _short_forms(self, names: dict[str, str], texts: list[str]) -> dict[str, str]:
+        """The short forms of `names` the texts use ("THE TORCH'S LECTURE"),
+        each with the word of the name's translation that the fast engine
+        writes for it ("Tocha" of "Tocha Humana"); kept as written when the
+        name is ("Torch" of "Human Torch")."""
+        found = {}
+        for short in short_forms(list(names), texts):
+            full = next(n for n in names if re.search(rf"\b{re.escape(short)}$", n.strip(), re.I))
+            local = names[full]
+            if _fold(local) == _fold(full):
+                found[short] = short
+                continue
+            engine = self._load_reference(Glossary())
+            said = {_fold(w) for w in re.findall(r"[^\W\d_]+", engine.translate([f"The {short.lower()}."])[0])} if engine else set()
+            if word := next((w for w in re.findall(r"[^\W\d_]+", local) if _fold(w) in said), None):
+                found[short] = word
+        return found
+
     def _reference_translations(self, texts: list[str], glossary: Glossary) -> dict[str, str]:
         """Each text translated by the fast engine (Opus-MT), its names kept.
         Its style is poor, but it does not change the subject: the local model
@@ -337,7 +392,7 @@ class LLMTranslator:
 
             model_dir = Path(snapshot_download(self.languages.opus_model))
             # On the CPU: the GPU holds the local model.
-            return OpusTranslator(model_dir, "cpu", Glossary(keep=glossary.kept()), self.languages)
+            return OpusTranslator(model_dir, "cpu", Glossary(keep=glossary.kept(), terms=dict(glossary.terms)), self.languages)
         except Exception as error:  # no model, no download: the check is skipped
             log.warning("Fast engine unavailable (%s): translations not compared with it", error)
             return None
@@ -416,44 +471,105 @@ class LLMTranslator:
                         "type": "object",
                         "properties": {
                             "name": {"type": "string"},
+                            "local": {"type": "string"},
                             "gender": {"type": "string", "enum": ["male", "female", "group", "unknown"]},
-                            "aliases": {"type": "array", "items": {"type": "string"}},
+                            "aliases": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {"written": {"type": "string"}, "local": {"type": "string"}},
+                                    "required": ["written", "local"],
+                                },
+                            },
                             "proper_name": {"type": "boolean"},
                             "about": {"type": "string"},
                         },
-                        "required": ["name", "gender", "aliases", "proper_name", "about"],
+                        "required": ["name", "local", "gender", "aliases", "proper_name", "about"],
+                    },
+                },
+                "terms": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"written": {"type": "string"}, "local": {"type": "string"}},
+                        "required": ["written", "local"],
                     },
                 },
             },
-            "required": ["characters"],
+            "required": ["characters", "terms"],
         }
         cast: list[dict] = []
+        terms: dict[str, str] = {}
         for number, text in enumerate(parts, 1):
             known = "\n".join(_cast_line(c) for c in cast) or "(none yet)"
-            task = self._format(CAST_PROMPT, part=number, parts=len(parts), known=known, text=self._asked(text))
+            listed = "Words of the story so far: " + "; ".join(f"{w} => {t}" for w, t in terms.items()) if terms else ""
+            task = self._format(CAST_PROMPT, part=number, parts=len(parts), known=known, terms=listed, text=self._asked(text))
             if self.user_context:
                 task = f"Said by the user who asked for the translation:\n{self.user_context}\n\n{task}"
             try:
                 answer = json.loads(self._chat([{"role": "user", "content": task}], schema=schema, max_tokens=1500))
                 cast = [c for c in answer["characters"] if str(c.get("name", "")).strip()][:CAST_SIZE] or cast
+                for term in answer.get("terms") or []:
+                    written, local = str(term.get("written", "")).strip(), str(term.get("local", "")).strip()
+                    if written and local and _fold(written) != _fold(local):
+                        terms.setdefault(written, local)
             except (ValueError, KeyError, LLMError) as error:
                 log.warning("Could not read the comic's characters, part %d (%s)", number, error)
+        self._story_terms = terms
         if not cast:
             return ""
-        # Their names, kept as in the original (the user's decision): the
-        # model kept "SPIDER-MAN" in one balloon, and wrote "O FOGO DO
-        # TORCEDOR" for the Human Torch called "TORCH" in another.
-        # A role is no name: kept, "THE GOVERNOR" was "O GOVERNOR".
-        self._cast_names = [
-            name.strip()
-            for c in cast
-            if c.get("proper_name", True) is not False
-            for name in [c["name"], *(c.get("aliases") or [])]
-            if isinstance(name, str) and name.strip()
-        ]
+        # Their names, as the target language's editions write them (the
+        # user's decision, the human translation's way: "HOMEM-ARANHA",
+        # "TOCHA HUMANA"): left to the model, it kept "SPIDER-MAN" in one
+        # balloon, and wrote "O FOGO DO TORCEDOR" for the Human Torch called
+        # "TORCH" in another. A role is no name: "THE GOVERNOR" is
+        # translated as a word.
+        self._cast_names = {}
+        for c in cast:
+            if c.get("proper_name", True) is False:
+                continue
+            pairs = [(c["name"], c.get("local")), *((a.get("written"), a.get("local")) for a in c.get("aliases") or [] if isinstance(a, dict))]
+            for written, local in pairs:
+                if isinstance(written, str) and written.strip():
+                    local = local.strip() if isinstance(local, str) and local.strip() else written.strip()
+                    self._cast_names.setdefault(written.strip(), local)
+        self._cast_names = self._confirmed_names(self._cast_names, {str(c["name"]).strip(): str(c.get("about", "")) for c in cast})
+        for c in cast:  # the sheet shows the names confirmed
+            c["local"] = self._cast_names.get(str(c["name"]).strip(), c.get("local"))
         sheet = "Characters (words for each agree with their gender):\n" + "\n".join(_cast_line(c) for c in cast)
         log.info("%s", sheet.replace("\n", "; "))
         return sheet
+
+    def _confirmed_names(self, names: dict[str, str], about: dict[str, str]) -> dict[str, str]:
+        """`names` (as written -> as the editions write them, said by the
+        model), each confirmed by the fast engine, which renders famous
+        names as their readers know them ("Homem-Aranha", "Tocha Humana",
+        "Quarteto Fantástico"). Where the two differ, the model chooses
+        among both and the name as written: alone it invented
+        "HOMEM-AR-ANJO"; the fast engine alone wrote "Dr. Polvo"."""
+        engine = self._load_reference(Glossary())
+        if engine is None or not names:
+            return names
+        written = list(names)
+        said = dict(zip(written, (t.strip().rstrip(".!") for t in engine.translate(written))))
+        confirmed = {}
+        for name in written:
+            options = list(dict.fromkeys(o for o in (names[name], said.get(name, ""), name) if o))
+            if _fold(names[name]) == _fold(said.get(name, "")):
+                confirmed[name] = names[name]
+                continue
+            who = next((a for n, a in about.items() if _fold(n) == _fold(name)), "")
+            task = (
+                f'In {self.languages.target} editions of comics, how is "{name}"' + (f" ({who.strip()})" if who.strip() else "")
+                + " called? Choose one of: " + "; ".join(f'"{o}"' for o in options) + "."
+            )
+            schema = {"type": "object", "properties": {"name": {"type": "string", "enum": options}}, "required": ["name"]}
+            try:
+                confirmed[name] = json.loads(self._chat([{"role": "user", "content": task}], schema=schema, max_tokens=64))["name"]
+            except (ValueError, KeyError, LLMError):
+                confirmed[name] = name
+            log.info("Name %r: %r chosen among %s", name, confirmed[name], options)
+        return confirmed
 
     def _with_user_context(self, brief: str) -> str:
         if not self.user_context:
@@ -511,11 +627,12 @@ class LLMTranslator:
         return glossary
 
     def _comic_names(self, texts: list[str]) -> list[str]:
-        """The phrases of a comic that are names, kept as in the original
-        (ADR 0008). In capitals, case tells nothing: candidates are found
-        by repetition ("DOCTOR OCTOPUS", but also "ARTIFICIAL ARMS"), and the
-        model says which are names. Asked how to render them, it translated
-        names ("Dr. Ocupo")."""
+        """The phrases of a comic that are people's own names, kept as in the
+        original (ADR 0008): "PETER PARKER". Other names are written as the
+        target language's editions do (the cast sheet). In capitals, case
+        tells nothing: candidates are found by repetition ("DOCTOR
+        OCTOPUS", but also "ARTIFICIAL ARMS"), and the model says which are
+        names."""
         candidates = repeated_phrases(texts, self.languages.source_stopwords)
         if not candidates:
             return []
@@ -523,7 +640,7 @@ class LLMTranslator:
         answer = self._ask_terminology(self._format(NAMES_PROMPT, phrases=listing), len(candidates))
         names = []
         for line in answer.splitlines():
-            if (match := TERM_LINE.match(line)) and match.group(2).strip("\"'` *").upper() == "NAME":
+            if (match := TERM_LINE.match(line)) and match.group(2).strip("\"'` *").upper() == "PERSON":
                 phrase = match.group(1).strip("\"'`* -")
                 names += [c for c in candidates if c.lower() == phrase.lower()]
         log.info("Names kept: %s", names)
@@ -658,8 +775,17 @@ class LLMTranslator:
             previous = (context + texts[:index])[-self._context_units :]
             if (reference := self._references.get(text)) and translation:
                 translation = self._faithful(text, translation, reference, previous, glossary)
+                translation = self._translated_words(text, translation, reference, previous, glossary)
+            if self._comic and translation:
+                translation = self._shorter(text, translation, reference or "", previous, glossary)
             if self._grammar is not None and translation:
                 translation = self._grammatical(text, translation, previous, glossary)
+            if self._comic and translation:
+                translation = interjected(text, translation, self.languages.comic_interjections)
+                # Lettered in capitals: "GOT You!" (the OCR's "You") was
+                # written "Você me tem!" in a comic all in capitals.
+                if self._capitals:
+                    translation = translation.upper()
             results.append(translation or text)
         return results
 
@@ -703,6 +829,63 @@ class LLMTranslator:
         best = max(candidates, key=lambda t: shared_share(t, reference, stop))
         log.warning("Check translation of %r (says something else than %r): %r", text[:50], reference[:60], best[:80])
         return best
+
+    def _english_left(self, text: str, translation: str, reference: str) -> set[str]:
+        """Words of the source `translation` copies and the fast engine's
+        `reference` translates ("PAL", "WEB", "WHACKY"): not names kept,
+        nor words both languages write alike ("HOTEL", which the reference
+        copies too), nor interjections (lettered by a table)."""
+        interjections = {english.lower() for english, _ in self.languages.comic_interjections}
+        return copied_words(text, translation) - copied_words(text, reference) - self._kept_words - interjections
+
+    def _translated_words(self, text: str, translation: str, reference: str, previous: list[str], glossary: Glossary) -> str:
+        """`translation`, or one translating the source words it left as
+        written: "PAL", "WEB", "WHACKY" stayed in English, words the fast
+        engine translates. Taken when it leaves fewer, is no worse by the
+        other checks and says what the source says."""
+        if not (left := self._english_left(text, translation, reference)):
+            return translation
+        stop = self.languages.target_function_words | {_fold(w) for w in self._kept_words}
+        severity = _severity(text, translation, glossary, self._known, self._spelling)
+        for attempt in (
+            lambda: self._translate_one(text, previous, glossary, english=sorted(left)),
+            lambda: self._translate_plain(text, glossary, english=sorted(left)),
+        ):
+            candidate = attempt()
+            if (
+                candidate
+                and len(self._english_left(text, candidate, reference)) < len(left)
+                and _severity(text, candidate, glossary, self._known, self._spelling) <= severity
+                and _as_faithful(candidate, translation, reference, stop)
+            ):
+                log.debug("Words left in %s (%s): %r -> %r", self.languages.source, ", ".join(sorted(left)), translation, candidate)
+                return candidate
+        log.warning("Check translation of %r (left in %s: %s): %r", text[:50], self.languages.source, ", ".join(sorted(left)), translation[:80])
+        return translation
+
+    def _shorter(self, text: str, translation: str, reference: str, previous: list[str], glossary: Glossary) -> str:
+        """`translation`, or a shorter one when it is much longer than the
+        source: a balloon has no more room than the original's letters
+        take, and a long translation is lettered small. The human
+        translation is shorter than the English (0.92 of its letters,
+        against 1.10 for the model's). Taken when shorter, no worse by the
+        other checks, and saying what the source says."""
+        if _letter_count(text) < SHORT_TEXT or _letter_count(translation) <= LONGER * _letter_count(text):
+            return translation
+        stop = self.languages.target_function_words | {_fold(w) for w in self._kept_words}
+        severity = _severity(text, translation, glossary, self._known, self._spelling)
+        copied = copied_words(text, translation) | copied_words(text, reference)
+        candidate = self._translate_one(text, previous, glossary, shorter=(translation, len(text)))
+        if (
+            candidate
+            and _letter_count(candidate) < _letter_count(translation)
+            and _severity(text, candidate, glossary, self._known, self._spelling) <= severity
+            and copied_words(text, candidate) <= copied
+            and _as_faithful(candidate, translation, reference, stop)
+        ):
+            log.debug("Shorter: %r -> %r", translation, candidate)
+            return candidate
+        return translation
 
     def _grammatical(self, text: str, translation: str, previous: list[str], glossary: Glossary) -> str:
         """`translation` without the grammar errors LanguageTool finds in it:
@@ -753,7 +936,7 @@ class LLMTranslator:
             self._grammar = None
             return []
 
-    def _translate_plain(self, text: str, glossary: Glossary) -> str:
+    def _translate_plain(self, text: str, glossary: Glossary, english: list[str] | None = None) -> str:
         """`text` translated alone, with a short prompt: its kind and the
         names it holds, no document description, context or batch."""
         kind = "comic book dialogue or narration" if self._comic else "text from a technical document"
@@ -762,6 +945,8 @@ class LLMTranslator:
             task += " Keep these names as written: " + ", ".join(names) + "."
         if terms := {s: t for s, t in glossary.terms.items() if s.lower() in text.lower()}:
             task += " Write these terms so: " + "; ".join(f"{s} => {t}" for s, t in terms.items()) + "."
+        if english:
+            task += f" Translate these words too: {', '.join(english)}."
         try:
             answer = self._chat([{"role": "user", "content": f"{task}\n\n{self._asked(text)}"}], max_tokens=64 + len(text))
         except LLMError:
@@ -778,6 +963,8 @@ class LLMTranslator:
         profane: list[str] | None = None,
         grammar: list[str] | None = None,
         drift: str | None = None,
+        english: list[str] | None = None,
+        shorter: tuple[str, int] | None = None,
     ) -> str:
         prompt = self._prompt(f"Translate this text:\n{self._asked(text)}", [text], context, glossary)
         if terms := glossary.relevant(text, self.languages.source):
@@ -819,6 +1006,18 @@ class LLMTranslator:
             prompt[0]["content"] += (
                 f"\n- A previous translation said something the text does not say: \"{drift}\". "
                 "Translate what the text says."
+            )
+        if english:
+            prompt[0]["content"] += (
+                f"\n- A previous translation left these words in {self.languages.source}: "
+                + ", ".join(english)
+                + f". Translate them, as a {self.languages.target} speaker would say them."
+            )
+        if shorter:
+            long, limit = shorter
+            prompt[0]["content"] += (
+                f"\n- A previous translation was too long for the balloon: \"{long}\". Say the same in at "
+                f"most {limit} characters, as a {self.languages.target} comic would."
             )
         translation = _clean(self._chat(prompt, max_tokens=64 + len(text)), text)
         return self._match_case(text, translation)
@@ -1092,9 +1291,36 @@ def names_written(names: list[str], texts: list[str]) -> dict[str, str]:
     return dict(found.values())
 
 
+def _as_faithful(candidate: str, translation: str, reference: str, stop: frozenset[str]) -> bool:
+    """`candidate` says what the source says (by the fast engine's
+    `reference`) at least as well as `translation`: not drifted, or sharing
+    as much with the reference."""
+    return not reference or not drifted(candidate, reference, stop) or shared_share(candidate, reference, stop) >= shared_share(translation, reference, stop)
+
+
+def interjected(source: str, translation: str, table: tuple[tuple[str, str], ...]) -> str:
+    """`translation` with the source's interjections it left as written
+    ("OOF! LEVA TODA A MINHA FORÇA") as the target language's comics
+    letter them ("UF!"). A source of interjections only is lettered from
+    the table whatever the translation ("ow!" was "Oh!")."""
+    words = re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)*", source)
+    known = {english.lower() for english, _ in table}
+    if words and all(w.lower() in known for w in words):
+        translation = source
+    for english, local in table:
+        # A dash after it is a stammer ("WHA--?"), not a compound.
+        word = re.compile(rf"(?<![\w-]){re.escape(english)}(?!\w|-\w)", re.I)
+        if not word.search(source):
+            continue
+        translation = word.sub(lambda m: local if m.group(0).isupper() else local.capitalize() if m.group(0)[0].isupper() else local.lower(), translation)
+    return translation
+
+
 def _cast_line(character: dict) -> str:
     about = str(character.get("about", "")).strip()
-    return f"- {str(character['name']).strip()}: {character.get('gender', 'unknown')}" + (f"; {about}" if about else "")
+    name, local = str(character["name"]).strip(), str(character.get("local") or "").strip()
+    named = f"{name} ({local})" if local and _fold(local) != _fold(name) else name
+    return f"- {named}: {character.get('gender', 'unknown')}" + (f"; {about}" if about else "")
 
 
 def _clean(answer: str, source: str) -> str:
@@ -1313,6 +1539,21 @@ def _excerpt(text: str, term: str) -> str:
     position = text.lower().find(term.lower())
     start = max(0, position - EXAMPLE_CHARS // 2)
     return " ".join(text[start : start + EXAMPLE_CHARS].split())
+
+
+# A comic's translation much longer than its source is said again shorter.
+LONGER = 1.15
+# A comic this share of whose letters are capitals is lettered in capitals.
+COMIC_CAPITALS = 0.6
+
+
+def _letter_count(text: str) -> int:
+    return sum(c.isalnum() for c in text)
+
+
+def _upper_share(text: str) -> float:
+    letters = [c for c in text if c.isalpha()]
+    return sum(c.isupper() for c in letters) / len(letters) if letters else 0.0
 
 
 def _mostly_upper(text: str) -> bool:

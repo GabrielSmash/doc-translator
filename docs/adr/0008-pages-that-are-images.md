@@ -560,3 +560,39 @@ bold and slanted; "DO??" read alone "00", unsure). The translation ended
 the row of one of the balloon's lines, near its end, are read with that
 line as one: then "DID I DO??". The new reading is taken when it holds the
 line's letters and more on the side of the left-out ones.
+
+### Revision: closer to the human translation
+
+A Brazilian edition of the same comic, translated by people, was compared
+balloon by balloon with ours (22 pages, 211 balloons paired by place). It
+differs in six ways, each now a rule:
+
+- **Names, as the editions write them** (the user's decision, replacing
+  "kept as written"): "HOMEM-ARANHA", "TOCHA HUMANA", "QUARTETO
+  FANTÁSTICO", "TIA MAY"; people's own names as written ("PETER
+  PARKER"). The cast sheet gives each name's local form, confirmed by the
+  fast engine, which renders famous names as their readers know them.
+  Where the two differ, the model chooses among both and the original:
+  alone it invented "HOMEM-AR-ANJO", the fast engine alone wrote "Dr.
+  Polvo". A short form takes the word of the local name the fast engine
+  gives it ("TORCH": "TOCHA"). Of the repeated phrases, only people's own
+  names are kept.
+- **Shorter**: the human text has 0.92 of the English letters, ours had
+  1.10, lettered small. A translation over 1.15 times its source is said
+  again within the source's length, and taken when shorter and no worse.
+- **Idioms and slang by meaning, spoken Brazilian Portuguese**: asked in
+  the style ("GO TO YOUR HEAD" was "VÁ PARA A SUA CABEÇA").
+- **Interjections from a table** ("OW" -> "AI", "HEY" -> "EI", "OOF" ->
+  "UF"): the model left them in English; a balloon of interjections only
+  is lettered from the table.
+- **The story's words alike in every balloon**: the cast sheet also lists
+  the story's recurring words with their translation ("web" -> "teia");
+  used twice or more, they are glossary terms. The model wrote "BRAÇOS"
+  and "MÃOS" for the same arms, and "SUA WEB".
+- **Words left in English** that the fast engine translates ("PAL",
+  "WHACKY") are named to the model, and the retry taken when it leaves
+  fewer and is no worse.
+
+Also: the OCR's joined and split words ("CARELESS" for "CARE LESS") are
+named in the style, and a comic lettered in capitals is written in
+capitals ("GOT You!" was "Você me tem!").

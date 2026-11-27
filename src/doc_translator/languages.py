@@ -68,6 +68,10 @@ class LanguagePair:
     target_profanity: tuple[str, ...] = ()
     # LanguageTool for the target (language code, URL of its release, SHA-256).
     grammar_checker: tuple[str, str, str] | tuple[()] = ()
+    # A comic's interjections, as the target language's comics letter them
+    # ("OW!" -> "AI!", "HEY!" -> "EI!"): the model left them as written, a
+    # balloon "OOF!" then kept in English (ADR 0008).
+    comic_interjections: tuple[tuple[str, str], ...] = ()
 
     def localize_dates(self, source: str, translation: str) -> str:
         """`translation` with the source's month abbreviations, still written
@@ -172,5 +176,12 @@ Boot Loader => KEEP""",
     month_abbreviations=(
         ("Feb", "Fev"), ("Apr", "Abr"), ("May", "Mai"), ("Aug", "Ago"),
         ("Sep", "Set"), ("Sept", "Set"), ("Oct", "Out"), ("Dec", "Dez"),
+    ),
+    comic_interjections=(
+        ("OW", "AI"), ("OUCH", "AI"), ("OOF", "UF"), ("UNGH", "UNF"), ("HUH", "HÃ"), ("HEY", "EI"),
+        ("WHA", "QUÊ"), ("GULP", "GLUP"), ("WOW", "UAU"), ("GEE", "PUXA"), ("GOSH", "PUXA"),
+        ("YIKES", "CARAMBA"), ("WHEW", "UFA"), ("PHEW", "UFA"), ("OOPS", "OPA"), ("UH-OH", "XI"),
+        ("UH", "HÃ"), ("HMM", "HUM"), ("AW", "AH"), ("SHH", "PSIU"), ("YEAH", "É"), ("NOPE", "NÃO"),
+        ("OKAY", "OK"),
     ),
 )
