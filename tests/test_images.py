@@ -638,6 +638,29 @@ def test_a_line_the_ocr_missed_is_read_again(page_image):
     assert all(missed.complete(page_image, b, lines, found) is None for b in found)
 
 
+def test_letters_left_out_at_a_lines_end_are_read_with_the_line(monkeypatch):
+    """ "DID I DO??", page 22: the OCR read "DID"; the rest, its "I" bold and
+    slanted, read alone was "00" and left out, and the translation ended
+    "O QUE FOI" before the original "DO??". Read with the line, it is
+    "DID I DO??"; a reading that does not hold the line is not taken."""
+    from doc_translator.images import missed
+    from doc_translator.images.ocr import TextLine
+
+    image = np.full((200, 600, 3), 255, np.uint8)
+    lines = [TextLine((100, 40, 400, 74), "I DON'T GET IT! WHAT", 1.0), TextLine((190, 80, 290, 114), "DID", 0.95)]
+    balloon = balloons.Balloon(list(lines), (60, 20, 460, 140), (255, 255, 255))
+    left_out = (320, 84, 410, 110)
+    monkeypatch.setattr(ocr, "read_line", lambda crop: ("DID I DO??", 0.85))
+    longer = missed._line_continued(image, balloon, left_out)
+    assert longer is not None and longer.text == "DID I DO??"
+    assert longer.box == (190, 80, 410, 114) and balloon.lines[-1] is longer
+    balloon = balloons.Balloon(list(lines), (60, 20, 460, 140), (255, 255, 255))
+    monkeypatch.setattr(ocr, "read_line", lambda crop: ("I DO??", 0.9))
+    assert missed._line_continued(image, balloon, left_out) is None
+    # Letters on no line's row are not one's end.
+    assert missed._line_continued(image, balloon, (320, 150, 410, 176)) is None
+
+
 def test_a_text_the_translation_leaves_as_it_is_keeps_its_letters(tmp_path):
     """A number, a name, a web address: erased and lettered again the same,
     it would only lose the original lettering."""

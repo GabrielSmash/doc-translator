@@ -551,3 +551,12 @@ balloon and translated them in another ("O FOGO DO TORCEDOR", "TORCIDA" for
   shows neither: the fast engine (already used for the meaning check) is
   asked the texts that have it, with no names kept; a word it translates
   in all of them ("cara") is no name, one it keeps ("Charlie") is.
+
+### Revision: letters left out at a line's end
+
+"DID I DO??", page 22: the OCR read "DID" and nothing of "I DO??" (the "I"
+bold and slanted; "DO??" read alone "00", unsure). The translation ended
+"O QUE FOI" before the original "DO??", left as drawn. Letters left out on
+the row of one of the balloon's lines, near its end, are read with that
+line as one: then "DID I DO??". The new reading is taken when it holds the
+line's letters and more on the side of the left-out ones.

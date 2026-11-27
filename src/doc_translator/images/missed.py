@@ -47,6 +47,8 @@ def complete(
     box = _left_out(image, balloon, lines)
     if box is None or any(_distance(box, other.text_box) < _distance(box, balloon.text_box) for other in balloons):
         return None
+    if (longer := _line_continued(image, balloon, box)) is not None:
+        return longer
     x0, y0, x1, y1 = box
     # The left-out row can be only part of its line (a letter joined to one
     # of the line above is not a shape of its own): read across the
@@ -86,6 +88,41 @@ def complete(
             if balloon.room_mask is not None:
                 balloon.room_mask |= _own_color(image, balloon, box)
             return added
+    return None
+
+
+# Left-out letters this near a line of the balloon, on its row, in line
+# heights, end it; read with it, the line is this sure at least.
+ROW_GAP = 1.5
+ROW_SCORE = 0.7
+
+
+def _line_continued(image: np.ndarray, balloon: Balloon, box: tuple[int, int, int, int]) -> TextLine | None:
+    """The balloon's line on the row of the left-out letters `box`, read
+    again as one line with them; or None. Read alone, letters lettered
+    otherwise are not read ("DID I DO??": "I" bold and slanted, "DO??" read
+    "00"); read with the line, they are."""
+    x0, y0, x1, y1 = box
+    tall = balloon.line_height
+    for index, line in enumerate(balloon.lines):
+        lx0, ly0, lx1, ly1 = line.box
+        on_row = min(y1, ly1) - max(y0, ly0) >= min(y1 - y0, ly1 - ly0) / 2
+        gap = max(x0 - lx1, lx0 - x1)
+        if line.angle or not on_row or gap > ROW_GAP * tall:
+            continue
+        top, bottom, left, right = min(y0, ly0), max(y1, ly1), min(x0, lx0), max(x1, lx1)
+        read = ocr.read_line(image[max(0, top - LINE_PAD) : bottom + LINE_PAD, max(0, left - LINE_PAD) : right + LINE_PAD])
+        if read is None or read[1] < ROW_SCORE:
+            continue
+        old, new = _letters(line.text), _letters(read[0])
+        # The line's letters, and more on the side of the left-out ones.
+        if len(new) <= len(old) or not (new.startswith(old) if x0 >= lx1 else new.endswith(old)):
+            continue
+        longer = TextLine((left, top, right, bottom), read[0], read[1])
+        balloon.lines[index] = longer
+        if balloon.room_mask is not None:
+            balloon.room_mask |= _own_color(image, balloon, box)
+        return longer
     return None
 
 
