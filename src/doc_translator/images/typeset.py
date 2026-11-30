@@ -31,9 +31,19 @@ LEADING = 1.12
 MARGIN = 0.45
 # Sizes tried, as shares of the original's, largest first.
 STEPS = [1 - 0.05 * i for i in range(11)]
-# Words are broken only for letters this much larger (a share of the
-# original size): a comic breaks few.
-HYPHEN_GAIN = 0.1
+# The costs of a layout (_arrange): a step of size smaller; a word broken
+# at a line's end and a short word ending a line (each, in a line's cost);
+# the block's middle a line from the room's.
+STEP = 0.05
+SIZE_COST = 0.2
+HYPHEN_COST = 1.0
+LOOSE_COST = 0.5
+CENTER_COST = 0.02
+# A last line short of its run costs this share of another's: a text ends
+# where it ends.
+LAST_LINE = 0.3
+# A word this short (in letters) goes with the next one.
+SHORT_WORD = 2
 # Below this share of the original size, the text is reported.
 MIN_SCALE = 0.6
 # How far the capitals of Comic Neue reach above the baseline, in sizes
@@ -93,40 +103,37 @@ def write(
     # Words, or the pieces of words a comic breaks at a line's end
     # ("SPIDER-" / "MAN", "DIS-" / "COVERS"): the translation's long words
     # ("INTERROMPESSE?") made it small in a narrow balloon, room left below.
-    plain = [(word, index, False) for index, word in enumerate(words)]
-    broken = [piece for index, word in enumerate(words) for piece in _pieces(word, index, hyphenate)] if hyphenate else plain
+    pieces = [piece for index, word in enumerate(words) for piece in (_pieces(word, index, hyphenate) if hyphenate else [(word, index, False)])]
+    joined = [piece[2] for piece in pieces]
+    dash = [i + 1 < len(pieces) and joined[i + 1] and not pieces[i][0].endswith("-") for i in range(len(pieces))]
+    # A short word ("O", "DE", "A") ends no line: it goes with the next.
+    loose = [
+        not dash[i] and not (i + 1 < len(pieces) and joined[i + 1]) and len(re.sub(r"[^\w]", "", words[pieces[i][1]])) <= SHORT_WORD
+        and not re.search(r"[^\w\s]$", words[pieces[i][1]])
+        for i in range(len(pieces))
+    ]
 
-    def place(pieces: list[tuple[str, int, bool]]) -> tuple[float, list, list[float], list[bool]]:
-        joined = [piece[2] for piece in pieces]
-        dash = [i + 1 < len(pieces) and joined[i + 1] and not pieces[i][0].endswith("-") for i in range(len(pieces))]
+    def widths(size: float) -> list[float]:
+        return [
+            fonts[index].text_length(piece, fontsize=size) + (EMPHASIS_OUTLINE * size if heavy[index] else 0)
+            for piece, index, _ in pieces
+        ]
 
-        def widths(size: float) -> list[float]:
-            return [
-                fonts[index].text_length(piece, fontsize=size) + (EMPHASIS_OUTLINE * size if heavy[index] else 0)
-                for piece, index, _ in pieces
-            ]
-
-        for step in STEPS:
-            # Then moved up or down, a line at a time, within the original
-            # text's height: a round balloon is wide where its text is not
-            # centered (page 3's, narrow under its middle).
-            moves = [i * base * step * LEADING for i in range(1, int((ty1 - ty0) / 2 / (base * step * LEADING)) + 1)]
-            tried = centers + [(pivot[0], pivot[1] + sign * move) for move in moves for sign in (-1, 1)]
-            fitted = (_fit(widths(base * step), room, base * step, c, guide=guide, joined=joined, dash=dash) for c in tried)
-            if lines := next(filter(None, fitted), None):
-                return step, lines, widths(base * step), dash
+    # The size and the lines read best in the balloon's shape: each step
+    # smaller costs, as do lines short of their room, broken words and short
+    # words at a line's end. Filled from the top, the lines kept the
+    # original text's place and were left ragged.
+    best = None
+    for step in STEPS:
+        found = _arrange(widths(base * step), joined, dash, loose, room, base * step, guide, pivot[0])
+        if found and (best is None or found[0] + SIZE_COST * (1 - step) / STEP < best[0]):
+            best = (found[0] + SIZE_COST * (1 - step) / STEP, step, found[1])
+    if best:
+        _, step, lines = best
+    else:
         step = STEPS[-1] * 0.8
         lines = _fit(widths(base * step), room, base * step, centers[0], force=True, guide=guide, joined=joined, dash=dash)
-        return step, lines, widths(base * step), dash
-
-    pieces = plain
-    step, lines, sizes, dash = place(plain)
-    if broken != plain and step < 1:
-        # Broken only for letters larger by much: comics break few words.
-        hyphened = place(broken)
-        if hyphened[0] >= step + HYPHEN_GAIN:
-            pieces = broken
-            step, lines, sizes, dash = hyphened
+    sizes = widths(base * step)
     size = base * step
     space = _font().text_length(" ", fontsize=size)
     color = (red / 255, green / 255, blue / 255)
@@ -265,6 +272,80 @@ def _fit(
         if force and count == len(widths):
             return lines
     return None
+
+
+def _arrange(
+    widths: list[float],
+    joined: list[bool],
+    dash: list[bool],
+    loose: list[bool],
+    room: np.ndarray,
+    size: float,
+    guide: np.ndarray,
+    cx: float,
+) -> tuple[float, list[tuple[int, int, float, float]]] | None:
+    """The best lines (first piece, end piece, left x, baseline) of pieces
+    this wide at `size` in the room, with their cost; None if none fit.
+    Every block of lines, at every height in the room a half line apart, is
+    tried; in each, the pieces are split into lines (consecutive, each within
+    its line's run) at the least cost: a line short of its run costs the
+    square of the share left, so the lines follow the balloon's outline,
+    short at its top and bottom, long at its middle. A word broken and a
+    short word ending a line cost more; a block off the room's middle too."""
+    margin = max(1, int(MARGIN * size))
+    inside = cv2.erode(room.astype(np.uint8), np.ones((2 * margin + 1, 2 * margin + 1), np.uint8)) > 0
+    rows = np.flatnonzero(inside.any(axis=1))
+    if not len(rows):
+        return None
+    space = _font().text_length(" ", fontsize=size)
+    hyphen = _font().text_length("-", fontsize=size)
+    line_height = size * LEADING
+    column = np.flatnonzero(inside[:, int(min(max(cx, 0), inside.shape[1] - 1))])
+    middle = (column.min() + column.max()) / 2 if len(column) else (rows.min() + rows.max()) / 2
+    # A half line apart from the room's middle: a block of any number of
+    # lines centered there is one of them (from the top, a caption one line
+    # tall had none: "MINUTOS DEPOIS." was lettered small).
+    anchor = middle - line_height / 2
+    tops = anchor + line_height / 2 * np.arange(np.ceil((rows.min() - anchor) / (line_height / 2)), np.floor((rows.max() - line_height + 1 - anchor) / (line_height / 2)) + 1)
+    runs = [_span(inside, top, top + line_height, cx, guide) for top in tops]
+    count = len(widths)
+    best = None
+    for start in range(len(tops)):
+        # layer: end piece -> (cost so far, the lines so far)
+        layer: dict[int, tuple[float, list]] = {0: (0.0, [])}
+        number = 0
+        while layer and start + 2 * number < len(tops) and (run := runs[start + 2 * number]):
+            left, right = run
+            limit = right - left
+            top = tops[start + 2 * number]
+            baseline = top + (line_height + CAP * size) / 2
+            following: dict[int, tuple[float, list]] = {}
+            for first, (cost, lines) in layer.items():
+                width = -space
+                for end in range(first + 1, count + 1):
+                    width += widths[end - 1] + (0 if joined[end - 1] and end - 1 > first else space)
+                    used = width + (hyphen if dash[end - 1] else 0)
+                    if used > limit:
+                        break
+                    penalty = (1 - used / limit) ** 2 * (LAST_LINE if end == count else 1)
+                    if end < count and joined[end]:
+                        # Twice where the word's end is all the next line holds
+                        # ("DER-" / "ROTADO!", the text's last line).
+                        penalty += HYPHEN_COST * (2 if all(joined[end:]) else 1)
+                    if end < count and loose[end - 1]:
+                        penalty += LOOSE_COST
+                    total = cost + penalty
+                    if end not in following or total < following[end][0]:
+                        following[end] = (total, lines + [(first, end, (left + right) / 2 - used / 2, baseline)])
+            number += 1
+            if count in following:
+                total, lines = following[count]
+                block = top + line_height - (tops[start])
+                score = total / number + CENTER_COST * abs(tops[start] + block / 2 - middle) / line_height
+                if best is None or score < best[0]:
+                    best = (score, lines)
+            layer = {end: value for end, value in following.items() if end < count}
+    return best
 
 
 def _span(

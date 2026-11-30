@@ -623,3 +623,24 @@ The whole comic, translated with the rules above, showed three defects:
   syllables (pyphen's dictionaries, three letters at least on each side) or
   at their own hyphen ("HOMEM-" / "ARANHA"), and the lines filled; taken
   only for letters 0.1 of the original size larger at least (0.8 there).
+
+### Revision: the lines take the balloon's shape
+
+Filled from the top, each line as full as it could be, the lettering kept
+the original text's place and was ragged: long lines over short ones, a
+short word ("O", "DE") ending a line, words broken to fill a line. The
+letters are not just as large as fit: the size and the lines are chosen
+together, at the least cost, among every block of lines at every height in
+the room (a half line apart from its middle) and every split of the words
+into those lines (`typeset._arrange`):
+
+- a line short of its run costs the square of the share left, so the lines
+  follow the outline: short at a round balloon's top and bottom, long at
+  its middle (the last line, which ends where the text ends, a third of
+  that);
+- a step of size smaller costs 0.2: legibility first;
+- a word broken at a line's end costs 1 (twice when its end is all the
+  next line holds, "DER-" / "ROTADO!"), a short word ending a line 0.5;
+- a block off the room's middle costs a little, per line.
+
+Words are broken where it pays, not only for 0.1 of size more.

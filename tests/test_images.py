@@ -1,6 +1,8 @@
 """Pages that are images (ADR 0008), on a synthetic comic page: balloons
 drawn, lettered in capitals, the whole page made one image."""
 
+import re
+
 import pymupdf
 import pytest
 
@@ -519,14 +521,15 @@ def test_emphasized_words_are_found_and_lettered_in_bold_italic(tmp_path):
     assert "Italic" in fonts["BRAÇOS"]
     assert all("Italic" not in font for text, font in fonts.items() if text != "BRAÇOS")
     # Lettered heavy and slanted as the original: measured again, it is the
-    # one emphasized word ("MEUS BRAÇOS FIZERAM ISSO! ELES" / "PODEM TUDO.").
+    # one emphasized word ("MEUS BRAÇOS FIZERAM" / "ISSO! ELES PODEM TUDO.",
+    # the lines as the balloon is wide at their height).
     picture = pymupdf.open(tmp_path / "out.pdf")[0].get_pixmap(dpi=72)
     lettered = cv2.imdecode(np.frombuffer(picture.tobytes("png"), np.uint8), cv2.IMREAD_COLOR)
     [balloon] = balloons.find(lettered, ocr.read(lettered))
     words = emphasis.measure(lettered, balloon)
     plain = emphasis.plain_stroke([words])
     heavy = [[w.stroke >= emphasis.HEAVY * plain and w.slant >= emphasis.SLANT for w in line] for line in words]
-    assert heavy == [[False, True, False, False, False], [False, False]]
+    assert heavy == [[False, True, False], [False, False, False, False]]
 
 
 def slanted_caption_page() -> bytes:
@@ -752,5 +755,35 @@ def test_a_long_word_is_broken_where_the_balloon_is_narrow():
     plain = typeset.write(page, balloon, text, 1.0)
     page = pymupdf.open().new_page(width=400, height=500)
     typeset.prepare(page)
-    assert typeset.write(page, balloon, text, 1.0, hyphenate=hyphenate) >= plain + typeset.HYPHEN_GAIN
+    assert typeset.write(page, balloon, text, 1.0, hyphenate=hyphenate) >= plain + 0.1
     assert any(t.endswith("-") for t in page.get_text().split())
+
+
+def _lettered_lines(page: pymupdf.Page) -> list[str]:
+    rows: dict[int, list] = {}
+    for x0, y0, _, _, word, *_ in page.get_text("words"):
+        rows.setdefault(round(y0), []).append((x0, word))
+    return [" ".join(w for _, w in sorted(row)) for _, row in sorted(rows.items())]
+
+
+def test_the_lines_take_the_balloons_shape():
+    """Filled from the top, the lines kept the original text's place and were
+    ragged; in a round balloon they are short at its top and bottom and long
+    at its middle, as a letterer writes them, and a short word ("O", "DE")
+    ends no line."""
+    from doc_translator.images import typeset
+    from doc_translator.images.ocr import TextLine
+
+    mask = np.zeros((420, 520), np.uint8)
+    cv2.ellipse(mask, (260, 210), (240, 190), 0, 0, 360, 255, -1)
+    lines = [TextLine((120, 110 + 40 * i, 400, 146 + 40 * i), "WORDS", 1.0) for i in range(5)]
+    balloon = balloons.Balloon(lines, (20, 20, 500, 400), (255, 255, 255), mask=mask, cap_height=22.0)
+    page = pymupdf.open().new_page(width=520, height=420)
+    typeset.prepare(page)
+    text = "EU ACHO QUE SE O QUARTETO FANTÁSTICO PODE SER DERROTADO E VOLTAR, O HOMEM-ARANHA TAMBÉM PODE!"
+    assert typeset.write(page, balloon, text, 1.0) == 1.0
+    lettered = _lettered_lines(page)
+    widths = [typeset._font().text_length(line, fontsize=10) for line in lettered]
+    middle = max(widths[1:-1])
+    assert len(lettered) >= 4 and widths[0] < middle and widths[-1] < middle
+    assert not any(re.search(r"(?:^|\s)\w{1,2}$", line) for line in lettered[:-1])
