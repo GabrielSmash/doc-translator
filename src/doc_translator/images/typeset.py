@@ -87,7 +87,12 @@ def write(
         ]
 
     for step in STEPS:
-        if lines := next(filter(None, (_fit(widths(base * step), room, base * step, c, guide=guide) for c in centers)), None):
+        # Then moved up or down, a line at a time, within the original
+        # text's height: a round balloon is wide where its text is not
+        # centered (page 3's, narrow under its middle).
+        moves = [i * base * step * LEADING for i in range(1, int((ty1 - ty0) / 2 / (base * step * LEADING)) + 1)]
+        tried = centers + [(pivot[0], pivot[1] + sign * move) for move in moves for sign in (-1, 1)]
+        if lines := next(filter(None, (_fit(widths(base * step), room, base * step, c, guide=guide) for c in tried)), None):
             break
     else:
         step = STEPS[-1] * 0.8

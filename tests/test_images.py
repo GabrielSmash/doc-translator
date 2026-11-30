@@ -677,3 +677,52 @@ def test_a_text_the_translation_leaves_as_it_is_keeps_its_letters(tmp_path):
     result = translate_pdf(source, tmp_path / "out.pdf", KeepsTheCaption())
     assert result.images.balloons == 2
     assert "LAB" not in pymupdf.open(tmp_path / "out.pdf")[0].get_text()  # not lettered again
+
+
+def test_a_translation_moves_up_or_down_where_its_balloon_is_wider():
+    """A balloon wide at its top and narrow at its bottom ("AW, SHADDUP!",
+    page 3): centered on the original text, the long last word fell on the
+    narrow part and the translation was lettered small; a line higher, it
+    fits larger."""
+    from doc_translator.images import typeset
+    from doc_translator.images.ocr import TextLine
+
+    mask = np.zeros((400, 600), np.uint8)
+    mask[40:200, 100:400] = 255  # wide
+    mask[200:330, 200:300] = 255  # narrow
+    lines = [TextLine((130, 60 + 37 * i, 370, 97 + 37 * i), "WORDS", 1.0) for i in range(7)]
+    balloon = balloons.Balloon(lines, (100, 40, 399, 329), (255, 255, 255), mask=mask, cap_height=22.0)
+    page = pymupdf.open().new_page(width=600, height=400)
+    typeset.prepare(page)
+    assert typeset.write(page, balloon, "AH, CALA A BOCA! QUEM ESPERAVA O INTERROMPEDOR?", 1.0) >= 0.9
+
+
+def test_a_lines_last_word_set_apart_by_the_art_is_joined_to_it():
+    """A caption crossed by a fist ("LIKE A MAN POSSESSED, PETER ... PARKER",
+    page 15) is two regions, "PARKER" alone in one: without an end mark, on
+    the row of a line without one, of the caption's color and letters, it is
+    that line's end. A sound beside a balloon ("UGH!") ends with its mark
+    and stays apart."""
+    from doc_translator.images.ocr import TextLine
+
+    def open_balloon(*lines):
+        room = np.zeros((400, 1200), np.uint8)
+        for line in lines:
+            x0, y0, x1, y1 = line.box
+            room[y0:y1, x0:x1] = 255
+        box = balloons._box(list(lines))
+        return balloons.Balloon(list(lines), box, (180, 204, 252), open=True, room_mask=room, cap_height=22.0)
+
+    caption = open_balloon(
+        TextLine((199, 204, 763, 240), "LIKE A MAN POSSESSED,PETER", 1.0),
+        TextLine((194, 238, 738, 275), "RACES HOME TO THE PRIVACY OF", 1.0),
+        TextLine((553, 275, 827, 306), "HIS ROOM,AND...", 1.0),
+    )
+    parker = open_balloon(TextLine((885, 206, 1025, 238), "PARKER", 1.0))
+    ugh = open_balloon(TextLine((885, 240, 985, 274), "UGH!", 1.0))
+    found = balloons._fragments_joined([caption, parker, ugh])
+    assert [respace(join([line.text for line in b.lines])) for b in found] == [
+        "LIKE A MAN POSSESSED,PETER PARKER RACES HOME TO THE PRIVACY OF HIS ROOM,AND...",
+        "UGH!",
+    ]
+    assert found[0].room_mask[220, 950]

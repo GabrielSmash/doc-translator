@@ -596,3 +596,24 @@ differs in six ways, each now a rule:
 Also: the OCR's joined and split words ("CARELESS" for "CARE LESS") are
 named in the style, and a comic lettered in capitals is written in
 capitals ("GOT You!" was "Você me tem!").
+
+### Revision: names that agree, fragments of a line, text moved where the balloon is wide
+
+The whole comic, translated with the rules above, showed three defects:
+
+- **One hero, two names**: chosen one by one, the model took "Tocha" for
+  "Torch" and "Homem-Fogo" for "The Human Torch". A name holding another
+  must hold its translation: where the fast engine's two agree ("A Tocha
+  Humana", "Tocha") both are the engine's. The short form's word is a
+  word of the name, not its article ("TORCH" had become "A"). The story's
+  words are confirmed by the fast engine as the names are ("WEB" had become
+  "ARANHA"), and a cast name is not a story word.
+- **A line's last word set apart by the art** ("PETER ... PARKER", a fist
+  crossing the caption): two regions, "PARKER" alone in one, kept in
+  English and dropped from the caption's translation. A comic's text ends
+  with a mark; one line without it, on the row of a line without one, of
+  its balloon's color and letters, is that line's end.
+- **Lettered small in a balloon narrow at its bottom**: centered on the
+  original text, the long last word fell on the narrow part. Before a
+  smaller size, the text is moved up or down a line at a time within the
+  original text's height.

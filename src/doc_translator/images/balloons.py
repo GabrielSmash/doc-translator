@@ -12,6 +12,7 @@ their capitals, which the translation is lettered with.
 """
 
 import itertools
+import re
 from dataclasses import dataclass, field
 
 import cv2
@@ -43,6 +44,12 @@ MIN_REGION_SHARE = 1.5
 # open: its text box is the room.
 OPEN_WIDTH, OPEN_HEIGHT = 2.2, 2.5
 OPEN_MARGIN_X, OPEN_MARGIN_Y = 80, 120
+# A line's last word set apart by the art ("PARKER", page 15) is this many
+# letter heights from it at most (3.4 there), on its row (sharing this
+# share of the shorter's height), its letters as tall (this share at least).
+FRAGMENT_GAP = 5
+FRAGMENT_ROW = 0.7
+FRAGMENT_SIZE = 0.85
 # A closed balloon fills 70% of its box or more (page 5 of the comic); one
 # leaked into its panel, 36%.
 MIN_FILL = 0.55
@@ -215,7 +222,67 @@ def find(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
                 if other is not group:
                     _cut(inside, _box(group), _box(other))
             balloons.append(_balloon(image, group, inside))
-    return reading_order(balloons, panels(gray))
+    return reading_order(_fragments_joined(balloons), panels(gray))
+
+
+def _fragments_joined(found: list[Balloon]) -> list[Balloon]:
+    """`found`, a fragment joined to the balloon whose line it ends. A
+    caption crossed by the art ("PETER ... PARKER" with a fist between,
+    page 15) is two regions: its line's last word alone in one. A comic's
+    text ends with a mark; one line without it, on the row of a line of a
+    balloon of its color and letters that ends without one too, is that
+    line's end. A sound or an exclamation beside a balloon ("UGH!") ends
+    with its mark and stays apart."""
+    joined = list(found)
+    for fragment in found:
+        if len(fragment.lines) != 1 or _ended(fragment.lines[0].text):
+            continue
+        line = fragment.lines[0]
+        host = min(
+            (
+                (balloon, other)
+                for balloon in joined
+                if balloon is not fragment and _alike(balloon, fragment)
+                for other in balloon.lines
+                if not _ended(other.text) and _same_row(other, line)
+            ),
+            key=lambda pair: _gap(pair[1], line),
+            default=None,
+        )
+        if host is None or _gap(host[1], line) > FRAGMENT_GAP * line.letter_height:
+            continue
+        balloon = host[0]
+        balloon.lines = _reading(balloon.lines + [line])
+        x0, y0, x1, y1 = balloon.box
+        fx0, fy0, fx1, fy1 = fragment.box
+        balloon.box = (min(x0, fx0), min(y0, fy0), max(x1, fx1), max(y1, fy1))
+        rooms = [m for m in (fragment.mask, fragment.room_mask) if m is not None]
+        if rooms and balloon.mask is not None:
+            balloon.mask = np.maximum(balloon.mask, rooms[0])
+        elif rooms and balloon.room_mask is not None:
+            balloon.room_mask = np.maximum(balloon.room_mask, rooms[0])
+        joined.remove(fragment)
+    return joined
+
+
+def _ended(text: str) -> bool:
+    return bool(re.search(r"[.!?…:;,'\"\-–—]\W*$", text.strip()))
+
+
+def _alike(a: Balloon, b: Balloon) -> bool:
+    """Of one color and one size of letters."""
+    close = max(abs(x - y) for x, y in zip(a.color, b.color)) <= COLOR_TOLERANCE
+    sizes = sorted((a.cap_height or a.line_height, b.cap_height or b.line_height))
+    return close and sizes[0] >= FRAGMENT_SIZE * sizes[1]
+
+
+def _same_row(a: TextLine, b: TextLine) -> bool:
+    shared = min(a.box[3], b.box[3]) - max(a.box[1], b.box[1])
+    return shared >= FRAGMENT_ROW * min(a.box[3] - a.box[1], b.box[3] - b.box[1])
+
+
+def _gap(a: TextLine, b: TextLine) -> int:
+    return max(b.box[0] - a.box[2], a.box[0] - b.box[2], 0)
 
 
 def _merge_colored(owners: dict[int, list[TextLine]], regions: dict[int, dict], region_of: np.ndarray, image: np.ndarray) -> None:

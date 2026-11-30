@@ -772,7 +772,7 @@ def test_the_characters_names_are_written_as_the_editions_do():
     answer = ["Homem-Aranha é uma piada!", "O Tocha falou hoje!", "É o Homem-Aranha, Peter Parker!", "O governador pediu."]
     llm = FakeLLM([json.dumps(cast), json.dumps({"translations": answer})])
     llm.cast = True
-    llm.reference = {"The torch.": "A tocha.", "Spider-Man": "Homem-Aranha", "The Human Torch": "O Tocha Humana", **dict(zip(texts, answer))}
+    llm.reference = {"The torch.": "O tocha.", "Spider-Man": "Homem-Aranha", "The Human Torch": "O Tocha Humana", **dict(zip(texts, answer))}
     result = llm.translate_units([Unit(t, kind="balloon") for t in texts])
     assert [r.text for r in result] == answer  # no retry: the names are as the editions write them
     batch = next(p for p in llm.prompts if "JSON array" in p[-1]["content"])
@@ -989,7 +989,7 @@ def test_the_storys_own_words_are_written_alike_in_every_balloon():
     answer = ["Minha teia! Ele a partiu!", "Nem sua teia é rápida o bastante!", "Seus braços obedecem!", "Olhe o céu!"]
     llm = FakeLLM([json.dumps(cast), json.dumps({"translations": answer})])
     llm.cast = True
-    llm.reference = {"Spider-Man": "Homem-Aranha", **dict(zip(texts, answer))}
+    llm.reference = {"Spider-Man": "Homem-Aranha", "web": "teia", "mechanical arms": "tentáculos mecânicos", **dict(zip(texts, answer))}
     assert [r.text for r in llm.translate_units([Unit(t, kind="balloon") for t in texts])] == answer
     batch = "\n".join(m["content"] for m in next(p for p in llm.prompts if "JSON array" in p[-1]["content"]))
     assert '"web" -> "teia"' in batch
@@ -1041,3 +1041,27 @@ def test_a_name_the_model_and_the_fast_engine_write_apart_is_chosen_by_the_model
     assert len(llm.prompts) == 1  # one choice: the torch's names agree
     asked = llm.prompts[0][0]["content"]
     assert '"Homem-Ar-Anjo"; "Homem-Aranha"; "Spider-Man"' in asked and "(the hero)" in asked
+
+
+def test_a_name_holding_another_is_written_with_its_translation():
+    """Chosen one by one, the model took "Tocha" for "Torch" and
+    "Homem-Fogo" for "The Human Torch": one hero by two names. The fast
+    engine's two agree, and are taken for both."""
+    llm = FakeLLM([json.dumps({"name": "Tocha"}), json.dumps({"name": "Homem-Fogo"})])
+    llm.reference = {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
+    names = llm._confirmed_names({"Torch": "Fogo", "The Human Torch": "Homem-Fogo"}, {})
+    assert names == {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
+    # The short one kept as written ("Torch"), the long one translated.
+    llm = FakeLLM([json.dumps({"name": "Torch"}), json.dumps({"name": "A Tocha Humana"})])
+    llm.reference = {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
+    names = llm._confirmed_names({"Torch": "Torch", "The Human Torch": "O Fogo Humano"}, {})
+    assert names == {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
+
+
+def test_the_storys_words_are_confirmed_by_the_fast_engine():
+    """Reading the cast, the model wrote "WEB" "ARANHA": a word of the
+    story the fast engine writes otherwise is chosen again by the model."""
+    llm = FakeLLM([json.dumps({"name": "teia"})])
+    llm.reference = {"web": "teia", "radiation": "radiação"}
+    assert llm._confirmed_names({"web": "aranha", "radiation": "radiação"}, {}, words=True) == {"web": "teia", "radiation": "radiação"}
+    assert "how is the word \"web\" translated" in llm.prompts[0][0]["content"]

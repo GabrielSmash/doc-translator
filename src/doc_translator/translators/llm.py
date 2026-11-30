@@ -306,7 +306,14 @@ class LLMTranslator:
             texts = [u.text for u in units]
             forms = names_written(list(self._story_terms), texts)
             uses = {name: sum(len(re.findall(rf"(?<![\w-]){re.escape(form)}(?![\w-])", t, re.I)) for t in texts for form, n in forms.items() if n == name) for name in self._story_terms}
-            story = {form: self._story_terms[name] for form, name in forms.items() if uses[name] >= STORY_TERM_USES and form.lower() not in {k.lower() for k in glossary.kept()}}
+            # A name the cast sheet lists is written as the names are
+            # ("HUMAN TORCH" was a word of the story too, "HOMEM-FOGO").
+            cast = {_fold(n) for n in self._cast_names}
+            story = {
+                form: self._story_terms[name]
+                for form, name in forms.items()
+                if uses[name] >= STORY_TERM_USES and form.lower() not in {k.lower() for k in glossary.kept()} and _fold(name) not in cast
+            }
             story = {form: local.upper() if form.isupper() else local for form, local in story.items()}
             log.info("Words of the story: %s", story)
             glossary = glossary.merged(Glossary(terms=story))
@@ -372,7 +379,9 @@ class LLMTranslator:
                 continue
             engine = self._load_reference(Glossary())
             said = {_fold(w) for w in re.findall(r"[^\W\d_]+", engine.translate([f"The {short.lower()}."])[0])} if engine else set()
-            if word := next((w for w in re.findall(r"[^\W\d_]+", local) if _fold(w) in said), None):
+            # Its words, not its article ("A" of "A Tocha Humana", "A tocha.").
+            words = [w for w in re.findall(r"[^\W\d_]{3,}", local) if _fold(w) not in self.languages.target_function_words]
+            if word := next((w for w in words if _fold(w) in said), None):
                 found[short] = word
         return found
 
@@ -518,7 +527,7 @@ class LLMTranslator:
                         terms.setdefault(written, local)
             except (ValueError, KeyError, LLMError) as error:
                 log.warning("Could not read the comic's characters, part %d (%s)", number, error)
-        self._story_terms = terms
+        self._story_terms = self._confirmed_names(terms, {}, words=True)
         if not cast:
             return ""
         # Their names, as the target language's editions write them (the
@@ -543,13 +552,15 @@ class LLMTranslator:
         log.info("%s", sheet.replace("\n", "; "))
         return sheet
 
-    def _confirmed_names(self, names: dict[str, str], about: dict[str, str]) -> dict[str, str]:
+    def _confirmed_names(self, names: dict[str, str], about: dict[str, str], words: bool = False) -> dict[str, str]:
         """`names` (as written -> as the editions write them, said by the
         model), each confirmed by the fast engine, which renders famous
         names as their readers know them ("Homem-Aranha", "Tocha Humana",
         "Quarteto Fantástico"). Where the two differ, the model chooses
         among both and the name as written: alone it invented
-        "HOMEM-AR-ANJO"; the fast engine alone wrote "Dr. Polvo"."""
+        "HOMEM-AR-ANJO"; the fast engine alone wrote "Dr. Polvo". `words`:
+        the story's words ("web": "teia"), not names; the model, reading
+        the cast, wrote "WEB" "ARANHA"."""
         engine = self._load_reference(Glossary())
         if engine is None or not names:
             return names
@@ -562,17 +573,18 @@ class LLMTranslator:
                 confirmed[name] = names[name]
                 continue
             who = next((a for n, a in about.items() if _fold(n) == _fold(name)), "")
-            task = (
-                f'In {self.languages.target} editions of comics, how is "{name}"' + (f" ({who.strip()})" if who.strip() else "")
-                + " called? Choose one of: " + "; ".join(f'"{o}"' for o in options) + "."
-            )
+            if words:
+                task = f'In {self.languages.target} comics, how is the word "{name}" translated?'
+            else:
+                task = f'In {self.languages.target} editions of comics, how is "{name}"' + (f" ({who.strip()})" if who.strip() else "") + " called?"
+            task += " Choose one of: " + "; ".join(f'"{o}"' for o in options) + "."
             schema = {"type": "object", "properties": {"name": {"type": "string", "enum": options}}, "required": ["name"]}
             try:
                 confirmed[name] = json.loads(self._chat([{"role": "user", "content": task}], schema=schema, max_tokens=64))["name"]
             except (ValueError, KeyError, LLMError):
                 confirmed[name] = name
             log.info("Name %r: %r chosen among %s", name, confirmed[name], options)
-        return confirmed
+        return confirmed if words else _agreeing(confirmed, said)
 
     def _with_user_context(self, brief: str) -> str:
         if not self.user_context:
@@ -1318,6 +1330,33 @@ def interjected(source: str, translation: str, table: tuple[tuple[str, str], ...
         translation = word.sub(lambda m: local if m.group(0).isupper() else local.capitalize() if m.group(0)[0].isupper() else local.lower(), translation)
     return translation
 
+
+def _agreeing(confirmed: dict[str, str], said: dict[str, str]) -> dict[str, str]:
+    """`confirmed`, a name holding another ("Human Torch", "Torch") written
+    with the other's translation in it. Chosen one by one, the model took
+    "Tocha" for "Torch" and "Homem-Fogo" for "The Human Torch": one hero
+    by two names. Where the fast engine's two agree ("A Tocha Humana",
+    "Tocha"), both are the engine's; otherwise the longer is the one of
+    its choices holding the shorter's, if any."""
+    agreed = dict(confirmed)
+    for long in sorted(confirmed, key=len, reverse=True):
+        for short in confirmed:
+            if short == long or not _holds_word(long, short):
+                continue
+            if _holds_word(agreed[long], agreed[short]):
+                continue
+            if said.get(long) and said.get(short) and _holds_word(said[long], said[short]):
+                agreed[long], agreed[short] = said[long], said[short]
+            elif said.get(long) and _holds_word(said[long], agreed[short]):
+                agreed[long] = said[long]
+            else:
+                continue
+            log.info("Name %r: %r, as %r is %r", long, agreed[long], short, agreed[short])
+    return agreed
+
+
+def _holds_word(text: str, word: str) -> bool:
+    return bool(re.search(rf"(?<![\w-]){re.escape(_fold(word))}(?![\w-])", _fold(text)))
 
 def _cast_line(character: dict) -> str:
     about = str(character.get("about", "")).strip()
