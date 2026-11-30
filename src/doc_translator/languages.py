@@ -61,6 +61,8 @@ class LanguagePair:
     # ("para", "isso", "você"): left out when a translation is compared
     # with the fast engine's (ADR 0008).
     target_function_words: frozenset[str] = frozenset()
+    # Where a comic's words are broken at a line's end (pyphen's dictionary).
+    target_hyphenation: str = ""
     # Profanity: in a translation whose source has none, the model changed
     # the register ("BIG DEAL!" -> "QUE BOSTA!"). Regular expressions of
     # whole words.
@@ -123,6 +125,7 @@ Boot Loader => KEEP""",
         "https://languagetool.org/download/LanguageTool-6.6.zip",
         "53600506b399bb5ffe1e4c8dec794fd378212f14aaf38ccef9b6f89314d11631",
     ),
+    target_hyphenation="pt_BR",
     target_function_words=frozenset({
         "que", "nao", "sim", "para", "por", "com", "mas", "como", "mais", "menos", "isso", "isto",
         "esse", "essa", "este", "esta", "aquele", "aquela", "aqui", "ali", "voce", "voces", "ele",

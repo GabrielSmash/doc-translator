@@ -41,6 +41,7 @@ Model = "https://huggingface.co/gabrielsmash/opus-mt-tc-big-en-pt-ct2-int8"
 gpu = ["nvidia-cublas-cu12"]
 images = [
     "opencv-python-headless>=5.1.0.95",
+    "pyphen>=0.19.0",
     "rapidocr-onnxruntime>=1.4.4",
 ]
 

@@ -617,3 +617,9 @@ The whole comic, translated with the rules above, showed three defects:
   original text, the long last word fell on the narrow part. Before a
   smaller size, the text is moved up or down a line at a time within the
   original text's height.
+- **Words broken at a line's end, as a comic does** ("SPIDER-" / "MAN",
+  "DIS-" / "COVERS"): "INTERROMPESSE?" in a narrow balloon was lettered at
+  0.65 of the original size, half the balloon empty. Words are cut between
+  syllables (pyphen's dictionaries, three letters at least on each side) or
+  at their own hyphen ("HOMEM-" / "ARANHA"), and the lines filled; taken
+  only for letters 0.1 of the original size larger at least (0.8 there).

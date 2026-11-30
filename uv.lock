@@ -93,6 +93,7 @@ gpu = [
 ]
 images = [
     { name = "opencv-python-headless" },
+    { name = "pyphen" },
     { name = "rapidocr-onnxruntime" },
 ]
 
@@ -109,6 +110,7 @@ requires-dist = [
     { name = "nvidia-cublas-cu12", marker = "extra == 'gpu'" },
     { name = "opencv-python-headless", marker = "extra == 'images'", specifier = ">=5.1.0.95" },
     { name = "pymupdf", specifier = ">=2.1" },
+    { name = "pyphen", marker = "extra == 'images'", specifier = ">=0.19.0" },
     { name = "rapidocr-onnxruntime", marker = "extra == 'images'", specifier = ">=1.4.4" },
     { name = "sentencepiece", specifier = ">=0.2.2" },
     { name = "spylls", specifier = ">=0.1.7" },
@@ -713,6 +715,15 @@ dependencies = [
 ]
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/19/21e262de4e1ddbcd552889e5f04147f83ed219dd13d1e0e0db46ab4d2347/pymupdf4llm-2.1-py3-none-any.whl", hash = "sha256:2fe8bb344444c6a8ef41fd745d2d10f6da59df6e104ef20f35d51dd26914b5fb", size = 1023, upload-time = "2026-11-02T17:16:04.153Z" },
+]
+
+[[package]]
+name = "pyphen"
+version = "0.19.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/41/1c/0d844a2bb7f33ac2d180efe6766a5151935e458bd19a175b8301bbf65f75/pyphen-0.19.0.tar.gz", hash = "sha256:6b20a4f6eb676f9ead6b76cca883a158f67dd99b167b0d05afffcc8085b03d55", size = 2118571, upload-time = "2026-11-30T12:41:31.292Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/2d/e0/997d60c820c8eba47e16bbbe3d541122d78a8dc51b9cd734bc894a756165/pyphen-0.19.0-py3-none-any.whl", hash = "sha256:2e0551b3ac0073fdde50524d9a60f7a7489553790ab5e92d848b924ba800babb", size = 2093883, upload-time = "2026-11-30T12:41:29.562Z" },
 ]
 
 [[package]]

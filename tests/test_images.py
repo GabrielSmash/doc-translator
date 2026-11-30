@@ -726,3 +726,31 @@ def test_a_lines_last_word_set_apart_by_the_art_is_joined_to_it():
         "UGH!",
     ]
     assert found[0].room_mask[220, 950]
+
+
+def test_a_long_word_is_broken_where_the_balloon_is_narrow():
+    """"INTERROMPESSE?" in a narrow balloon was lettered small, room left
+    below: broken between syllables, as a comic does ("SPIDER-" / "MAN",
+    "DIS-" / "COVERS"), the letters are larger. A word with its own hyphen
+    breaks there ("HOMEM-" / "ARANHA")."""
+    from doc_translator.images import typeset
+
+    hyphenate = typeset.hyphenator("pt_BR")
+    if hyphenate is None:
+        pytest.skip("no hyphenation dictionaries")
+    assert [p for p, *_ in typeset._pieces("HOMEM-ARANHA", 0, hyphenate)] == ["HOMEM-", "ARANHA"]
+    assert "".join(p for p, *_ in typeset._pieces("INTERROMPESSE?", 0, hyphenate)) == "INTERROMPESSE?"
+    from doc_translator.images.ocr import TextLine
+
+    mask = np.zeros((500, 400), np.uint8)
+    mask[40:460, 100:300] = 255
+    lines = [TextLine((130, 60 + 37 * i, 270, 97 + 37 * i), "WORDS", 1.0) for i in range(10)]
+    balloon = balloons.Balloon(lines, (100, 40, 299, 459), (255, 255, 255), mask=mask, cap_height=22.0)
+    text = "QUEM ESPERAVA QUE ELE INTERROMPESSE?"
+    page = pymupdf.open().new_page(width=400, height=500)
+    typeset.prepare(page)
+    plain = typeset.write(page, balloon, text, 1.0)
+    page = pymupdf.open().new_page(width=400, height=500)
+    typeset.prepare(page)
+    assert typeset.write(page, balloon, text, 1.0, hyphenate=hyphenate) >= plain + typeset.HYPHEN_GAIN
+    assert any(t.endswith("-") for t in page.get_text().split())

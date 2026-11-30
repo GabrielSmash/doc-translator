@@ -3,6 +3,7 @@ each line as wide as the balloon is at its height, as large as the
 original letters where it fits; emphasized words in bold italic."""
 
 import re
+from collections.abc import Callable
 from functools import cache
 from importlib.resources import files
 
@@ -30,6 +31,9 @@ LEADING = 1.12
 MARGIN = 0.45
 # Sizes tried, as shares of the original's, largest first.
 STEPS = [1 - 0.05 * i for i in range(11)]
+# Words are broken only for letters this much larger (a share of the
+# original size): a comic breaks few.
+HYPHEN_GAIN = 0.1
 # Below this share of the original size, the text is reported.
 MIN_SCALE = 0.6
 # How far the capitals of Comic Neue reach above the baseline, in sizes
@@ -43,13 +47,19 @@ def _font(name: str = FONT) -> pymupdf.Font:
 
 
 def write(
-    page: pymupdf.Page, balloon: Balloon, text: str, scale: float, emphasized: list[tuple[int, int]] = ()
+    page: pymupdf.Page,
+    balloon: Balloon,
+    text: str,
+    scale: float,
+    emphasized: list[tuple[int, int]] = (),
+    hyphenate: Callable[[str], list[int]] | None = None,
 ) -> float:
     """Letter `text` (in capitals) in `balloon` on `page` (`prepare`d); `scale`: page
     units per image pixel; `emphasized`: spans of `text` lettered in bold
-    italic. Returns the size used, as a share of the original's (below
-    MIN_SCALE when even the smallest did not fit). The original is the size
-    whose capitals are as tall as the balloon's, in their color."""
+    italic; `hyphenate`: where a word may be broken (`hyphenator`). Returns
+    the size used, as a share of the original's (below MIN_SCALE when even
+    the smallest did not fit). The original is the size whose capitals are
+    as tall as the balloon's, in their color."""
     spans = [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
     if not spans:
         return 1.0
@@ -80,44 +90,92 @@ def write(
     ys, xs = np.nonzero(room)
     centers = [pivot, (pivot[0], (ys.min() + ys.max()) / 2)]
 
-    def widths(size: float) -> list[float]:
-        return [
-            font.text_length(word, fontsize=size) + (EMPHASIS_OUTLINE * size if h else 0)
-            for font, word, h in zip(fonts, words, heavy)
-        ]
+    # Words, or the pieces of words a comic breaks at a line's end
+    # ("SPIDER-" / "MAN", "DIS-" / "COVERS"): the translation's long words
+    # ("INTERROMPESSE?") made it small in a narrow balloon, room left below.
+    plain = [(word, index, False) for index, word in enumerate(words)]
+    broken = [piece for index, word in enumerate(words) for piece in _pieces(word, index, hyphenate)] if hyphenate else plain
 
-    for step in STEPS:
-        # Then moved up or down, a line at a time, within the original
-        # text's height: a round balloon is wide where its text is not
-        # centered (page 3's, narrow under its middle).
-        moves = [i * base * step * LEADING for i in range(1, int((ty1 - ty0) / 2 / (base * step * LEADING)) + 1)]
-        tried = centers + [(pivot[0], pivot[1] + sign * move) for move in moves for sign in (-1, 1)]
-        if lines := next(filter(None, (_fit(widths(base * step), room, base * step, c, guide=guide) for c in tried)), None):
-            break
-    else:
+    def place(pieces: list[tuple[str, int, bool]]) -> tuple[float, list, list[float], list[bool]]:
+        joined = [piece[2] for piece in pieces]
+        dash = [i + 1 < len(pieces) and joined[i + 1] and not pieces[i][0].endswith("-") for i in range(len(pieces))]
+
+        def widths(size: float) -> list[float]:
+            return [
+                fonts[index].text_length(piece, fontsize=size) + (EMPHASIS_OUTLINE * size if heavy[index] else 0)
+                for piece, index, _ in pieces
+            ]
+
+        for step in STEPS:
+            # Then moved up or down, a line at a time, within the original
+            # text's height: a round balloon is wide where its text is not
+            # centered (page 3's, narrow under its middle).
+            moves = [i * base * step * LEADING for i in range(1, int((ty1 - ty0) / 2 / (base * step * LEADING)) + 1)]
+            tried = centers + [(pivot[0], pivot[1] + sign * move) for move in moves for sign in (-1, 1)]
+            fitted = (_fit(widths(base * step), room, base * step, c, guide=guide, joined=joined, dash=dash) for c in tried)
+            if lines := next(filter(None, fitted), None):
+                return step, lines, widths(base * step), dash
         step = STEPS[-1] * 0.8
-        lines = _fit(widths(base * step), room, base * step, centers[0], force=True, guide=guide)
+        lines = _fit(widths(base * step), room, base * step, centers[0], force=True, guide=guide, joined=joined, dash=dash)
+        return step, lines, widths(base * step), dash
+
+    pieces = plain
+    step, lines, sizes, dash = place(plain)
+    if broken != plain and step < 1:
+        # Broken only for letters larger by much: comics break few words.
+        hyphened = place(broken)
+        if hyphened[0] >= step + HYPHEN_GAIN:
+            pieces = broken
+            step, lines, sizes, dash = hyphened
     size = base * step
     space = _font().text_length(" ", fontsize=size)
-    sizes = widths(size)
     color = (red / 255, green / 255, blue / 255)
     # PyMuPDF turns text counterclockwise for a positive angle.
     morph = (pymupdf.Point(pivot[0] * scale, pivot[1] * scale), pymupdf.Matrix(-angle)) if angle else None
     for first, last, x, baseline in lines:
         for index in range(first, last):
+            piece, word, _ = pieces[index]
             page.insert_text(
                 (x * scale, baseline * scale),
-                words[index],
-                fontname=EMPHASIS_FONT_NAME if heavy[index] else FONT_NAME,
+                piece + ("-" if index == last - 1 and dash[index] else ""),
+                fontname=EMPHASIS_FONT_NAME if heavy[word] else FONT_NAME,
                 fontsize=size * scale,
                 color=color,
                 fill=color,
-                render_mode=2 if heavy[index] else 0,
-                border_width=EMPHASIS_OUTLINE if heavy[index] else 0,
+                render_mode=2 if heavy[word] else 0,
+                border_width=EMPHASIS_OUTLINE if heavy[word] else 0,
                 morph=morph,
             )
-            x += sizes[index] + space
+            x += sizes[index] + (0 if index + 1 < len(pieces) and pieces[index + 1][2] else space)
     return step
+
+
+def hyphenator(language: str) -> Callable[[str], list[int]] | None:
+    """Where a word of `language` ("pt_BR") may be broken, as a comic does
+    ("INTER-ROM-PESSE"); None without the dictionaries (pyphen)."""
+    try:
+        import pyphen
+    except ImportError:
+        return None
+    if not language or language not in pyphen.LANGUAGES:
+        return None
+    # Three letters at least on each side: no "IN-" alone at a line's end,
+    # no "-VA" alone at the next one's start.
+    dictionary = pyphen.Pyphen(lang=language, left=3, right=3)
+    return lambda word: dictionary.positions(word.lower())
+
+
+def _pieces(word: str, index: int, hyphenate: Callable[[str], list[int]]) -> list[tuple[str, int, bool]]:
+    """`word` cut where it may be broken: after its own hyphens
+    ("HOMEM-" / "ARANHA"), or else between syllables; each piece (text, the
+    word's index, whether it continues the piece before)."""
+    parts = list(re.finditer(r"[^\W\d_]+", word))
+    cuts = {part.end() + 1 for part in parts if part.end() < len(word) and word[part.end()] == "-"}
+    if not cuts:
+        cuts = {part.start() + p for part in parts for p in hyphenate(part.group())}
+    cuts = sorted(c for c in cuts if 0 < c < len(word))
+    bounds = [0, *cuts, len(word)]
+    return [(word[a:b], index, i > 0) for i, (a, b) in enumerate(zip(bounds, bounds[1:]))]
 
 
 def prepare(page: pymupdf.Page) -> None:
@@ -147,13 +205,19 @@ def _fit(
     center: tuple[float, float],
     force: bool = False,
     guide: np.ndarray | None = None,
+    joined: list[bool] | None = None,
+    dash: list[bool] | None = None,
 ) -> list[tuple[int, int, float, float]] | None:
     """Lines (first word, end word, left x, baseline) of words this wide at
     `size`, centered on `center`, each within the room at its height; None
-    if they do not fit."""
+    if they do not fit. `joined`: a piece of the word before (no space
+    between); `dash`: a piece that takes a hyphen when it ends a line."""
+    joined = joined or [False] * len(widths)
+    dash = dash or [False] * len(widths)
     margin = max(1, int(MARGIN * size))
     inside = cv2.erode(room.astype(np.uint8), np.ones((2 * margin + 1, 2 * margin + 1), np.uint8)) > 0
     space = _font().text_length(" ", fontsize=size)
+    hyphen = _font().text_length("-", fontsize=size)
     line_height = size * LEADING
     cx, cy = center
     for count in range(1, len(widths) + 1):
@@ -167,14 +231,32 @@ def _fit(
         for i, span in enumerate(spans):
             left, right = span if span else (cx - size * 4, cx + size * 4)
             first, width = index, 0.0
+            limit = right - left
             while index < len(widths):
-                extra = widths[index] + (space if index > first else 0)
-                if width + extra > right - left and (index > first or not force):
+                # A word whole, or as many of its pieces as fit, with a
+                # hyphen ("ESPE-" / "RAVA"), as a comic's lines are filled.
+                end = index + 1
+                while end < len(widths) and joined[end]:
+                    end += 1
+                gap = space if index > first else 0
+                whole = sum(widths[index:end]) + gap
+                if width + whole <= limit:
+                    width += whole
+                    index = end
+                    continue
+                start = index
+                while index < end and width + gap + widths[index] + (hyphen if dash[index] else 0) <= limit:
+                    width += widths[index] + gap
+                    gap = 0
+                    index += 1
+                if index == start and start > first:
                     break
-                width += extra
-                index += 1
+                if index == first and force:
+                    width, index = widths[index], index + 1
+                break
             if index == first:
                 break
+            width += hyphen if dash[index - 1] else 0
             mid = (left + right) / 2
             baseline = top + i * line_height + (line_height + CAP * size) / 2
             lines.append((first, index, mid - width / 2, baseline))

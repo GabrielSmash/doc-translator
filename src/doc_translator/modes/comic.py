@@ -78,6 +78,8 @@ def translate_pages(doc: pymupdf.Document, pages: list[int], translator: Transla
             text = respace(join([line.text for line in balloon.lines]))
             units.append(Unit(text, segments=emphasis.phrases(balloon, words, text, plain), kind="balloon"))
     translations = iter(translator.translate_units(units))
+    languages = getattr(translator, "languages", None)
+    hyphenate = typeset.hyphenator(languages.target_hyphenation) if languages else None
     sources = iter(units)
     for page, info, image, page_balloons in found:
         # A text the translation leaves as it is (a number, a name, a web
@@ -103,7 +105,7 @@ def translate_pages(doc: pymupdf.Document, pages: list[int], translator: Transla
             spans = locate(unit.segments, translation.segments, translation.text)
             result.emphasized += len(spans)
             result.emphasis_lost += [segment for segment, span in zip(unit.segments, spans) if span is None]
-            shrink = typeset.write(page, balloon, translation.text, scale, [span for span in spans if span])
+            shrink = typeset.write(page, balloon, translation.text, scale, [span for span in spans if span], hyphenate)
             if shrink < typeset.MIN_SCALE:
                 result.shrunk.append(translation.text)
             result.balloons += 1
