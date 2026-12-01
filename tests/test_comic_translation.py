@@ -5,7 +5,7 @@ longer than they hold, interjections and capitals."""
 import json
 
 from doc_translator.languages import EN_PT_BR
-from doc_translator.translators.base import Glossary, Unit
+from doc_translator.translators.base import Unit
 from doc_translator.translators.comic import ComicStory
 from test_llm import FakeLLM, Lowercase
 

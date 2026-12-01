@@ -1,11 +1,18 @@
-"""Checks shared by every translation engine, and the repairs they allow.
+"""Checks of a translation, whatever engine made it, and the repairs they
+allow. Engines retry what they find; they do not ask a model anything.
 
-In a technical document a number, a unit sign or a code carries the fact;
-a wrong word is a style problem, a wrong number is a wrong instruction
-("192.168.8.140" became "190.168.8.140", "255.255.255.0" became
-"25-255.255.255.0", "100Ω" became "100<tool_call>"). Engines retry what
-these checks find; what is still wrong after the retry is repaired here,
-the same way for every engine.
+- **Numbers, signs and codes.** In a technical document a number, a unit
+  sign or a code carries the fact; a wrong word is a style problem, a wrong
+  number is a wrong instruction ("192.168.8.140" became "190.168.8.140",
+  "100Ω" became "100<tool_call>"). What is still wrong after the retry is
+  repaired here, the same way for every engine.
+- **A translation's problems**: an odd length, left untranslated (whole,
+  in part, a compound's part, an English possessive), profanity the
+  original does not have, a word repeated; `check` ranks them
+  (`severity`, `rank`) and says why (`problems`).
+- **Its meaning**, against the fast engine's translation of the same text:
+  `drifted` when it says something else, `copied_words` it left as
+  written, `as_faithful` to choose between two.
 """
 
 import re
@@ -13,8 +20,9 @@ import unicodedata
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from ..languages import EN_PT_BR
-from .base import PROTECTED
+from ..languages import EN_PT_BR, LanguagePair
+from ..spelling import Spelling
+from .base import PROTECTED, Glossary
 
 NUMBER = re.compile(r"\d+(?:[.,/:]\d+)*")
 # Signs that carry a value (units, legal marks): a translation keeps them.
@@ -327,3 +335,230 @@ def leading_source_word(
     if kept and (match := kept.match(source)) and match.end() >= len(first):
         return ""
     return first
+
+
+# -- a translation's problems ----------------------------------------------
+
+# A translation this much longer/shorter than the source is probably not a
+# translation (an explanation, a refusal, a truncated answer).
+MAX_LENGTH_RATIO = 2.5
+MIN_LENGTH_RATIO = 0.3
+
+
+# Short texts (headings, labels) vary more in length, but not by a sentence:
+# a heading answered with a whole sentence is an answer shifted in the batch.
+SHORT_TEXT = 20
+SHORT_TEXT_SLACK = 25
+
+
+def plausible(source: str, translation: str) -> bool:
+    if not translation:
+        return False
+    if len(source) < SHORT_TEXT:
+        return len(translation) <= len(source) * MAX_LENGTH_RATIO + SHORT_TEXT_SLACK
+    ratio = len(translation) / max(1, len(source))
+    return MIN_LENGTH_RATIO <= ratio <= MAX_LENGTH_RATIO
+
+
+# A word with the English possessive ("AMERICA'S"): Portuguese has none.
+POSSESSIVE = re.compile(r"[^\W\d_][\w-]*['’][sS]\b")
+
+
+def english_possessives(source: str, translation: str) -> list[str]:
+    """Words of the translation with an English "'s" that the source does
+    not have as they are: a translated word given the source's ending
+    ("AMÉRICA'S", "MUNDO'S" for "AMERICA'S", "WORLD'S")."""
+    kept = {m.group(0).lower() for m in POSSESSIVE.finditer(source)}
+    return [m.group(0) for m in POSSESSIVE.finditer(translation) if m.group(0).lower() not in kept]
+
+
+def compound_parts_left(
+    source: str, translation: str, kept: re.Pattern | None = None, dictionary: Spelling | None = None
+) -> list[str]:
+    """Words of the translation that are a part of a hyphenated word of the
+    source and no word of the target language ("VILLAIN" of "SUPER-VILLAIN"
+    beside "SUPER-HERÓI"): the compound translated in part."""
+    if dictionary is None:
+        return []
+    names = kept.sub(" ", source) if kept else source
+    whole = {w.lower() for w in re.findall(r"(?<![\w-])[^\W\d_]+(?:['’][^\W\d_]+)?(?![\w-])", names)}
+    parts = {
+        part.lower()
+        for compound in re.findall(r"[^\W\d_]+(?:-[^\W\d_]+)+", names)
+        for part in compound.split("-")
+    }
+    words = re.findall(r"(?<![\w-])[^\W\d_]+(?![\w-])", translation)
+    return [w for w in words if w.lower() in parts and w.lower() not in whole and len(w) > 2 and not dictionary.has(w.lower())]
+
+
+def repeated_words(source: str, translation: str) -> list[str]:
+    """A word written twice in a row with only a space between, alone or as
+    the end of the next ("HERÓI SUPER-HERÓI", "O O"), when the source does
+    not repeat one."""
+    def repeats(text: str) -> list[str]:
+        # Only spaces between: "NÃO! NÃO!", "VAI, VAI!" repeat on purpose.
+        tokens = list(re.finditer(r"[^\W\d_]+(?:-[^\W\d_]+)*", text.lower()))
+        return [
+            a.group(0)
+            for a, b in zip(tokens, tokens[1:])
+            if not text[a.end() : b.start()].strip()
+            and (a.group(0) == b.group(0) or b.group(0).endswith("-" + a.group(0)) or a.group(0).endswith("-" + b.group(0)))
+        ]
+
+    return [] if repeats(source) else repeats(translation)
+
+
+def added_profanity(source: str, translation: str, languages: LanguagePair = EN_PT_BR) -> list[str]:
+    """Profane words of the translation when the source has none: the
+    register changed ("BIG DEAL!" -> "QUE BOSTA!")."""
+    def found(text: str, words: tuple[str, ...]) -> list[str]:
+        return [m.group(0) for w in words for m in re.finditer(rf"\b(?:{w})\b", text, re.IGNORECASE)]
+
+    return [] if found(source, languages.source_profanity) else found(translation, languages.target_profanity)
+
+
+# A text with this many ordinary words (lowercase, 3+ letters) whose words
+# mostly come back unchanged was not translated, in whole or in part.
+UNTRANSLATED_WORDS = 6
+UNTRANSLATED_SHARE = 0.6
+
+
+def _ordinary_words(text: str) -> list[str]:
+    """Lowercase words of letters only: not names, codes, URLs or commands."""
+    words = (token.strip(".,;:!?()[]\"'“”‘’«»") for token in text.split())
+    return [w for w in words if len(w) >= 3 and w.isalpha() and w.islower()]
+
+
+def untranslated(source: str, translation: str) -> bool:
+    """Names, codes and numbers stay as they are; sentences must not."""
+    words = _ordinary_words(source)
+    if len(words) < UNTRANSLATED_WORDS:
+        return False
+    kept = set(_ordinary_words(translation))
+    return sum(w in kept for w in words) > UNTRANSLATED_SHARE * len(words)
+
+
+def check(
+    source: str,
+    translation: str,
+    glossary: Glossary | None,
+    known: Vocabulary | None = None,
+    dictionary: Spelling | None = None,
+) -> tuple[int, str]:
+    if not plausible(source, translation):
+        return 4, "empty or unexpected length"
+    if untranslated(source, translation):
+        return 3, "left untranslated"
+    kept = Glossary(keep=glossary.keep, exact=glossary.exact, quoted=glossary.quoted).pattern() if glossary else None
+    if words := unchanged_words(source, translation, kept, known):
+        return 3, "left untranslated: " + ", ".join(words)
+    if word := leading_source_word(source, translation, kept):
+        return 3, f"first word left untranslated: {word}"
+    if possessives := english_possessives(source, translation):
+        return 3, "English possessive left: " + ", ".join(possessives)
+    if profanity := added_profanity(source, translation):
+        return 3, "profanity the original does not have: " + ", ".join(profanity)
+    if parts := compound_parts_left(source, translation, kept, dictionary):
+        return 3, "part of a compound left untranslated: " + ", ".join(parts)
+    if repeated := repeated_words(source, translation):
+        return 3, "word repeated: " + ", ".join(repeated)
+    # Small models sometimes alter numbers ("RS-232" -> "RS-230") or signs
+    # ("100Ω" -> "100<tool_call>"): in a technical document that is worse
+    # than an awkward sentence.
+    if found := token_problems(source, translation):
+        return 2, "; ".join(found)
+    if lost := lost_abbreviations(source, translation, known):
+        return 2, "abbreviations dropped or spelled out: " + ", ".join(lost)
+    # Invented words ("RETIFOS", "reinsertado"): as wrong as a changed number.
+    source_words = known.source_words if known else frozenset()
+    if dictionary and (unknown := dictionary.unknown(source, translation, source_words)):
+        return 2, "not words of the language: " + ", ".join(unknown)
+    if glossary and (terms := glossary.violations(source, translation)):
+        return 1, "terminology not followed: " + ", ".join(terms)
+    return 0, ""
+
+
+def problems(
+    source: str,
+    translation: str,
+    glossary: Glossary | None = None,
+    known: Vocabulary | None = None,
+    words: Spelling | None = None,
+) -> str:
+    """Why a translation can't be trusted, or "" if it looks fine."""
+    return check(source, translation, glossary, known, words)[1]
+
+
+def rank(
+    source: str,
+    translation: str,
+    glossary: Glossary | None = None,
+    known: Vocabulary | None = None,
+    words: Spelling | None = None,
+) -> tuple[int, bool]:
+    """For choosing between two translations: the severity, then, at the
+    same severity, a lost number or code is worse than an invented word.
+    A batch answer shifted to another item ("The IP address..." given the
+    previous item's translation) loses the item's codes; its retry may
+    only have an odd word ("subrede"), and on a tie the batch answer won."""
+    return severity(source, translation, glossary, known, words), bool(
+        token_problems(source, translation) or lost_abbreviations(source, translation, known)
+    )
+
+
+def severity(
+    source: str,
+    translation: str,
+    glossary: Glossary | None = None,
+    known: Vocabulary | None = None,
+    words: Spelling | None = None,
+) -> int:
+    """0 for a translation that looks fine; higher is worse."""
+    return check(source, translation, glossary, known, words)[0]
+
+
+# -- its meaning, by the fast engine's translation ------------------------
+
+# A translation sharing less than this share of the words of the fast
+# engine's (folded, their first STEM letters, function words left out) says
+# something else. On the comic, the two that did shared 0% and 20%; good
+# translations, 29% or more. Checked on references of this many words.
+REFERENCE_SHARE = 0.25
+REFERENCE_WORDS = 3
+STEM = 4
+
+
+def fold(text: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFKD", text.lower()) if not unicodedata.combining(c))
+
+
+def _content_words(text: str, function_words: frozenset[str]) -> set[str]:
+    return {w[:STEM] for w in re.findall(r"[a-z]{3,}", fold(text)) if w not in function_words}
+
+
+def shared_share(translation: str, reference: str, function_words: frozenset[str] = frozenset()) -> float:
+    """The share of the reference's content words the translation has."""
+    expected = _content_words(reference, function_words)
+    return len(expected & _content_words(translation, function_words)) / len(expected) if expected else 1.0
+
+
+def copied_words(source: str, translation: str) -> set[str]:
+    """Words of `translation` (three letters or more) written as in
+    `source`: names, and words left untranslated."""
+    written = {w for w in re.findall(r"[^\W\d_]{3,}", source.lower())}
+    return {w for w in re.findall(r"[^\W\d_]{3,}", translation.lower()) if w in written}
+
+
+def drifted(translation: str, reference: str, function_words: frozenset[str] = frozenset()) -> bool:
+    """Whether `translation` says something else than the fast engine's
+    `reference` translation of the same text."""
+    if len(_content_words(reference, function_words)) < REFERENCE_WORDS:
+        return False
+    return shared_share(translation, reference, function_words) < REFERENCE_SHARE
+
+
+def as_faithful(candidate: str, translation: str, reference: str, stop: frozenset[str]) -> bool:
+    """`candidate` says what the source says (by the fast engine's
+    `reference`) at least as well as `translation`: not drifted, or sharing
+    as much with the reference."""
+    return not reference or not drifted(candidate, reference, stop) or shared_share(candidate, reference, stop) >= shared_share(translation, reference, stop)

@@ -17,17 +17,8 @@ import re
 from ..spelling import Spelling
 from ..terms import repeated_phrases
 from .base import Glossary
-from .llm import (
-    SHORT_TEXT,
-    TERM_LINE,
-    LLMError,
-    LLMTranslator,
-    _as_faithful,
-    _excerpt,
-    _fold,
-    _severity,
-    copied_words,
-)
+from .checks import SHORT_TEXT, as_faithful, copied_words, fold, severity
+from .llm import TERM_LINE, LLMError, LLMTranslator, _excerpt
 
 log = logging.getLogger(__name__)
 
@@ -133,8 +124,8 @@ class ComicStory:
             # a name is translated without one ("O TOCHA HUMANA" would be
             # "O O TOCHA HUMANA").
             local = {form: re.sub(r"^(?:o|a|os|as)\s+", "", names[name], flags=re.I) if not re.match(r"(?:the|a|an)\s", form, re.I) else names[name] for form, name in written.items()}
-            keep = [form for form, name in local.items() if _fold(form) == _fold(name)]
-            terms = {form: name.upper() if form.isupper() else name for form, name in local.items() if _fold(form) != _fold(name)}
+            keep = [form for form, name in local.items() if fold(form) == fold(name)]
+            terms = {form: name.upper() if form.isupper() else name for form, name in local.items() if fold(form) != fold(name)}
             log.info("Characters' names kept: %s; written as the editions do: %s", keep, terms)
             glossary = glossary.merged(Glossary(keep=keep, terms=terms))
             glossary.keep[:] = [k for k in glossary.keep if k.lower() not in {t.lower() for t in terms}]
@@ -146,11 +137,11 @@ class ComicStory:
             uses = {name: sum(len(re.findall(rf"(?<![\w-]){re.escape(form)}(?![\w-])", t, re.I)) for t in texts for form, n in forms.items() if n == name) for name in self.story_terms}
             # A name the cast sheet lists is written as the names are
             # ("HUMAN TORCH" was a word of the story too, "HOMEM-FOGO").
-            cast = {_fold(n) for n in self.cast_names}
+            cast = {fold(n) for n in self.cast_names}
             story = {
                 form: self.story_terms[name]
                 for form, name in forms.items()
-                if uses[name] >= STORY_TERM_USES and form.lower() not in {k.lower() for k in glossary.kept()} and _fold(name) not in cast
+                if uses[name] >= STORY_TERM_USES and form.lower() not in {k.lower() for k in glossary.kept()} and fold(name) not in cast
             }
             story = {form: local.upper() if form.isupper() else local for form, local in story.items()}
             log.info("Words of the story: %s", story)
@@ -196,14 +187,14 @@ class ComicStory:
         for short in short_forms(list(names), texts):
             full = next(n for n in names if re.search(rf"\b{re.escape(short)}$", n.strip(), re.I))
             local = names[full]
-            if _fold(local) == _fold(full):
+            if fold(local) == fold(full):
                 found[short] = short
                 continue
             engine = self.translator._load_reference(Glossary())
-            said = {_fold(w) for w in re.findall(r"[^\W\d_]+", engine.translate([f"The {short.lower()}."])[0])} if engine else set()
+            said = {fold(w) for w in re.findall(r"[^\W\d_]+", engine.translate([f"The {short.lower()}."])[0])} if engine else set()
             # Its words, not its article ("A" of "A Tocha Humana", "A tocha.").
-            words = [w for w in re.findall(r"[^\W\d_]{3,}", local) if _fold(w) not in self.translator.languages.target_function_words]
-            if word := next((w for w in words if _fold(w) in said), None):
+            words = [w for w in re.findall(r"[^\W\d_]{3,}", local) if fold(w) not in self.translator.languages.target_function_words]
+            if word := next((w for w in words if fold(w) in said), None):
                 found[short] = word
         return found
 
@@ -267,7 +258,7 @@ class ComicStory:
                 cast = [c for c in answer["characters"] if str(c.get("name", "")).strip()][:CAST_SIZE] or cast
                 for term in answer.get("terms") or []:
                     written, local = str(term.get("written", "")).strip(), str(term.get("local", "")).strip()
-                    if written and local and _fold(written) != _fold(local):
+                    if written and local and fold(written) != fold(local):
                         terms.setdefault(written, local)
             except (ValueError, KeyError, LLMError) as error:
                 log.warning("Could not read the comic's characters, part %d (%s)", number, error)
@@ -313,10 +304,10 @@ class ComicStory:
         confirmed = {}
         for name in written:
             options = list(dict.fromkeys(o for o in (names[name], said.get(name, ""), name) if o))
-            if _fold(names[name]) == _fold(said.get(name, "")):
+            if fold(names[name]) == fold(said.get(name, "")):
                 confirmed[name] = names[name]
                 continue
-            who = next((a for n, a in about.items() if _fold(n) == _fold(name)), "")
+            who = next((a for n, a in about.items() if fold(n) == fold(name)), "")
             if words:
                 task = f'In {self.translator.languages.target} comics, how is the word "{name}" translated?'
             else:
@@ -359,8 +350,8 @@ class ComicStory:
         other checks, and saying what the source says."""
         if _letter_count(text) < SHORT_TEXT or _letter_count(translation) <= LONGER * _letter_count(text):
             return translation
-        stop = self.translator.languages.target_function_words | {_fold(w) for w in self.translator._kept_words}
-        severity = _severity(text, translation, glossary, self.translator._known, self.translator._spelling)
+        stop = self.translator.languages.target_function_words | {fold(w) for w in self.translator._kept_words}
+        before = severity(text, translation, glossary, self.translator._known, self.translator._spelling)
         copied = copied_words(text, translation) | copied_words(text, reference)
         note = (
             f'A previous translation was too long for the balloon: "{translation}". Say the same in at '
@@ -370,9 +361,9 @@ class ComicStory:
         if (
             candidate
             and _letter_count(candidate) < _letter_count(translation)
-            and _severity(text, candidate, glossary, self.translator._known, self.translator._spelling) <= severity
+            and severity(text, candidate, glossary, self.translator._known, self.translator._spelling) <= before
             and copied_words(text, candidate) <= copied
-            and _as_faithful(candidate, translation, reference, stop)
+            and as_faithful(candidate, translation, reference, stop)
         ):
             log.debug("Shorter: %r -> %r", translation, candidate)
             return candidate
@@ -497,12 +488,12 @@ def _agreeing(confirmed: dict[str, str], said: dict[str, str]) -> dict[str, str]
 
 
 def _holds_word(text: str, word: str) -> bool:
-    return bool(re.search(rf"(?<![\w-]){re.escape(_fold(word))}(?![\w-])", _fold(text)))
+    return bool(re.search(rf"(?<![\w-]){re.escape(fold(word))}(?![\w-])", fold(text)))
 
 def _cast_line(character: dict) -> str:
     about = str(character.get("about", "")).strip()
     name, local = str(character["name"]).strip(), str(character.get("local") or "").strip()
-    named = f"{name} ({local})" if local and _fold(local) != _fold(name) else name
+    named = f"{name} ({local})" if local and fold(local) != fold(name) else name
     return f"- {named}: {character.get('gender', 'unknown')}" + (f"; {about}" if about else "")
 
 

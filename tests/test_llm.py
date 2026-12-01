@@ -2,7 +2,7 @@ import json
 
 from doc_translator.languages import EN_PT_BR
 from doc_translator.translators.base import Glossary, Unit
-from doc_translator.translators.llm import LLMTranslator, _batches, _clean, _plausible
+from doc_translator.translators.llm import LLMTranslator, _batches, _clean
 
 
 class FakeLLM(LLMTranslator):
@@ -76,16 +76,6 @@ def test_clean_strips_wrappers():
     assert _clean("Linha um\nlinha dois", "Line one line two") == "Linha um linha dois"
 
 
-def test_plausible_rejects_explanations_and_empty_answers():
-    source = "Connect the cable to the serial port."
-    assert _plausible(source, "Conecte o cabo à porta serial.")
-    assert not _plausible(source, "")
-    assert not _plausible(source, "Claro! " + "Aqui está a tradução detalhada. " * 10)
-    # A heading answered with the next paragraph's translation.
-    assert _plausible("IP Address", "Endereço IP")
-    assert not _plausible("IP Address", "Este controle define o endereço IP único do 7700FC dentro da rede.")
-
-
 def test_batches_respect_size_limits():
     texts = ["x" * 600] * 4 + ["y"] * 12
     # Short texts fill the previous batch up to BATCH_UNITS.
@@ -134,15 +124,6 @@ def test_bad_batch_answer_falls_back_to_one_by_one():
     )
     results = llm.translate_units([Unit("Overview"), Unit("Highlights")])
     assert [r.text for r in results] == ["Visão geral", "Destaques"]
-
-
-def test_changed_numbers_are_detected():
-    from doc_translator.translators.llm import _problems
-
-    assert _problems("Provides a RS-232 serial port.", "Fornece uma porta serial RS-232.") == ""
-    assert "232" in _problems("Provides a RS-232 serial port.", "Fornece uma porta serial RS-230.")
-    # pt-BR decimal comma is not a changed number.
-    assert _problems("Use a 2.5 mm screwdriver.", "Use uma chave de fenda de 2,5 mm.") == ""
 
 
 def test_case_copied_from_neighbors_is_undone():
@@ -396,23 +377,6 @@ def test_a_worse_retry_does_not_replace_the_batch_translation():
     assert results[0].text.startswith("Desative")
 
 
-def test_untranslated_text_is_detected_but_names_are_not():
-    from doc_translator.translators.llm import _untranslated
-
-    source = "Subsequently, the 7700FC should also be upgraded with the latest information."
-    assert _untranslated(source, source)
-    assert _untranslated(source, "Subsequentemente, the 7700FC should also be upgraded with the latest information.")
-    assert not _untranslated(source, "Em seguida, o 7700FC também deve ser atualizado com as informações recentes.")
-    assert not _untranslated("**** SNMP Setup ****", "**** SNMP Setup ****")
-    assert not _untranslated("Trap #1: 192.168.1.76 Trap #2: 192.168.8.140", "Trap #1: 192.168.1.76 Trap #2: 192.168.8.140")
-    for text in ["http://www.evertz.com", "Type: put<space><<firmwarelocation>>.bin<space>app<Enter>"]:
-        assert not _untranslated(text, text)
-    # Quoted terms kept, the rest translated.
-    assert not _untranslated(
-        "Changed “route” to “gateway” throughout manual", "Alterado 'route' para 'gateway' em todo o manual"
-    )
-
-
 def test_cells_are_translated_together_with_their_table():
     """A cell alone ("Pin #", "White/Orange") says too little: the cells of
     a table go in one batch, with the whole table as context, apart from
@@ -592,7 +556,7 @@ def test_an_english_possessive_is_not_left_on_a_portuguese_word():
 
 def test_profanity_the_original_does_not_have_is_retried():
     """"BIG DEAL!" came back "QUE BOSTA!" (page 14): the register changed."""
-    from doc_translator.translators.llm import added_profanity
+    from doc_translator.translators.checks import added_profanity
 
     assert added_profanity("BIG DEAL!", "QUE BOSTA!") == ["BOSTA"]
     assert added_profanity("Be careful!", "Cuidado!") == []  # whole words only
@@ -601,24 +565,6 @@ def test_profanity_the_original_does_not_have_is_retried():
     result = llm.translate_units([Unit("BIG DEAL!", kind="balloon")])
     assert result[0].text == "GRANDE COISA!"
     assert "profanity the original does not have: BOSTA" in llm.prompts[2][0]["content"]
-
-
-def test_a_compound_translated_in_part_and_a_repeated_word_are_found():
-    """The cover's blurb came back "O MAIS FASCINANTE HERÓI SUPER-HERÓI…
-    TEMIDO VILLAIN SUPER-HERÓI" and passed every check."""
-    from doc_translator.spelling import Spelling
-    from doc_translator.translators.llm import compound_parts_left, repeated_words
-
-    words = Spelling(Words({"villain", "teen"}))
-    source = "THE MOST EXCITING SUPER-HERO CAPTURED BY THE MOST DREADED SUPER-VILLAIN!"
-    garbled = "O MAIS FASCINANTE HERÓI SUPER-HERÓI CAPTURADO PELO MAIS TEMIDO VILLAIN SUPER-HERÓI!"
-    right = "O SUPER-HERÓI MAIS EMOCIONANTE CAPTURADO PELO SUPER-VILÃO MAIS TEMIDO!"
-    assert compound_parts_left(source, garbled, None, words) == ["VILLAIN"]
-    assert repeated_words(source, garbled) == ["herói"]
-    assert compound_parts_left(source, right, None, words) == [] and repeated_words(source, right) == []
-    # Names and repetitions on purpose stay.
-    assert compound_parts_left("SPIDER-MAN IS HERE!", "SPIDER-MAN ESTÁ AQUI!", None, words) == []
-    assert repeated_words("GO!", "VAI, VAI!") == [] and repeated_words("NO! NO!", "NÃO! NÃO!") == []
 
 
 class FakeGrammar:
@@ -788,7 +734,7 @@ def test_a_translation_on_the_subject_is_kept_and_names_tell_nothing():
     """Words other than the fast engine's are fine ("TEM RAZÃO" for "ESTÁ
     CERTO"); a balloon given the next one's translation shares only its
     names with the reference, and is translated again."""
-    from doc_translator.translators.llm import drifted
+    from doc_translator.translators.checks import drifted
 
     stop = EN_PT_BR.target_function_words
     assert not drifted("Relaxa, Charlie! Provavelmente era só um ratinho.", "Relaxa, Charlie! Deve ter sido só um rato.", stop)

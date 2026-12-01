@@ -1,8 +1,11 @@
 """Numbers, value signs and model tokens: found and repaired the same way
-for every engine (cases from the Evertz 7700FC manual)."""
+for every engine (cases from the Evertz 7700FC manual); a translation's
+problems (left untranslated, an odd length, a compound in part) and its
+meaning against the fast engine's."""
 
 from doc_translator.translators.checks import (
     missing_tokens,
+    plausible,
     repair_tokens,
     token_problems,
 )
@@ -206,3 +209,63 @@ def test_note_marks_and_addresses_are_not_words():
     # A name in an address does not become a word.
     units = [Unit("Visit www.kokusai-denki.com.br for more information about the products.")]
     assert "denki" not in vocabulary(units).ordinary
+
+
+def test_plausible_rejects_explanations_and_empty_answers():
+    source = "Connect the cable to the serial port."
+    assert plausible(source, "Conecte o cabo à porta serial.")
+    assert not plausible(source, "")
+    assert not plausible(source, "Claro! " + "Aqui está a tradução detalhada. " * 10)
+    # A heading answered with the next paragraph's translation.
+    assert plausible("IP Address", "Endereço IP")
+    assert not plausible("IP Address", "Este controle define o endereço IP único do 7700FC dentro da rede.")
+
+
+def test_changed_numbers_are_detected():
+    from doc_translator.translators.checks import problems
+
+    assert problems("Provides a RS-232 serial port.", "Fornece uma porta serial RS-232.") == ""
+    assert "232" in problems("Provides a RS-232 serial port.", "Fornece uma porta serial RS-230.")
+    # pt-BR decimal comma is not a changed number.
+    assert problems("Use a 2.5 mm screwdriver.", "Use uma chave de fenda de 2,5 mm.") == ""
+
+
+def test_untranslated_text_is_detected_but_names_are_not():
+    from doc_translator.translators.checks import untranslated
+
+    source = "Subsequently, the 7700FC should also be upgraded with the latest information."
+    assert untranslated(source, source)
+    assert untranslated(source, "Subsequentemente, the 7700FC should also be upgraded with the latest information.")
+    assert not untranslated(source, "Em seguida, o 7700FC também deve ser atualizado com as informações recentes.")
+    assert not untranslated("**** SNMP Setup ****", "**** SNMP Setup ****")
+    assert not untranslated("Trap #1: 192.168.1.76 Trap #2: 192.168.8.140", "Trap #1: 192.168.1.76 Trap #2: 192.168.8.140")
+    for text in ["http://www.evertz.com", "Type: put<space><<firmwarelocation>>.bin<space>app<Enter>"]:
+        assert not untranslated(text, text)
+    # Quoted terms kept, the rest translated.
+    assert not untranslated(
+        "Changed “route” to “gateway” throughout manual", "Alterado 'route' para 'gateway' em todo o manual"
+    )
+
+
+def test_a_compound_translated_in_part_and_a_repeated_word_are_found():
+    """The cover's blurb came back "O MAIS FASCINANTE HERÓI SUPER-HERÓI…
+    TEMIDO VILLAIN SUPER-HERÓI" and passed every check."""
+    from doc_translator.spelling import Spelling
+    from doc_translator.translators.checks import compound_parts_left, repeated_words
+
+    class Invented:
+        """Every word but the ones given."""
+
+        def lookup(self, word):
+            return word.lower() not in {"villain", "teen"}
+
+    words = Spelling(Invented())
+    source = "THE MOST EXCITING SUPER-HERO CAPTURED BY THE MOST DREADED SUPER-VILLAIN!"
+    garbled = "O MAIS FASCINANTE HERÓI SUPER-HERÓI CAPTURADO PELO MAIS TEMIDO VILLAIN SUPER-HERÓI!"
+    right = "O SUPER-HERÓI MAIS EMOCIONANTE CAPTURADO PELO SUPER-VILÃO MAIS TEMIDO!"
+    assert compound_parts_left(source, garbled, None, words) == ["VILLAIN"]
+    assert repeated_words(source, garbled) == ["herói"]
+    assert compound_parts_left(source, right, None, words) == [] and repeated_words(source, right) == []
+    # Names and repetitions on purpose stay.
+    assert compound_parts_left("SPIDER-MAN IS HERE!", "SPIDER-MAN ESTÁ AQUI!", None, words) == []
+    assert repeated_words("GO!", "VAI, VAI!") == [] and repeated_words("NO! NO!", "NÃO! NÃO!") == []
