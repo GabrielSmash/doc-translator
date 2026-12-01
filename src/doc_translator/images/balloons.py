@@ -215,13 +215,15 @@ def find(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
         # a cover's sky under its blurbs. Each text gets the part of the
         # region on its side.
         region_walls = _walls_in(image, whole, walls) if region.get("colored") else walls
-        groups = [part for group in _groups(own, region_walls) for part in _columns(image, group, region_walls)]
-        for group in groups:
-            inside = whole.copy()
-            for other in groups:
-                if other is not group:
-                    _cut(inside, _box(group), _box(other))
-            balloons.append(_balloon(image, group, inside))
+        groups = [
+            paragraph
+            for group in _groups(own, region_walls)
+            for part in _columns(image, group, region_walls)
+            for paragraph in _paragraphs(part)
+        ]
+        for group, inside in zip(groups, _parts(whole, groups)):
+            if inside.any():
+                balloons.append(_balloon(image, group, inside))
     return reading_order(_fragments_joined(balloons), panels(gray))
 
 
@@ -431,6 +433,37 @@ def _columns(image: np.ndarray, lines: list[TextLine], walls: np.ndarray) -> lis
 # Texts side by side a line is cut between have this many lines each.
 MIN_COLUMN = 2
 
+# A text's lines follow one another at one leading. A gap this many line
+# heights wider than the text's usual one parts two balloons joined by a
+# neck, nothing between their lines ("...UNDERSTUDIES?" over "CHILDREN!",
+# Iron Man page 3).
+LEADING_JUMP = 0.4
+
+
+def _paragraphs(lines: list[TextLine]) -> list[list[TextLine]]:
+    """`lines`, one text, in the texts it is made of when its widest gap
+    between rows is much wider than its others; each text MIN_COLUMN rows
+    at least."""
+    rows: list[list[TextLine]] = []
+    for line in sorted(lines, key=lambda l: l.box[1]):
+        if rows:
+            top, bottom = min(l.box[1] for l in rows[-1]), max(l.box[3] for l in rows[-1])
+            if min(bottom, line.box[3]) - max(top, line.box[1]) > line.letter_height / 2:
+                rows[-1].append(line)
+                continue
+        rows.append([line])
+    if len(rows) < 2 * MIN_COLUMN:
+        return [lines]
+    gaps = [min(l.box[1] for l in below) - max(l.box[3] for l in above) for above, below in itertools.pairwise(rows)]
+    widest = int(np.argmax(gaps))
+    height = float(np.median([line.letter_height for line in lines]))
+    cut = widest + 1
+    if gaps[widest] - float(np.median(gaps)) <= LEADING_JUMP * height or min(cut, len(rows) - cut) < MIN_COLUMN:
+        return [lines]
+    above = [line for row in rows[:cut] for line in row]
+    below = [line for row in rows[cut:] for line in row]
+    return _paragraphs(above) + _paragraphs(below)
+
 
 def _halves(image: np.ndarray, line: TextLine, cut: int) -> list[TextLine] | None:
     """`line` cut at `cut` (x), each side read again; None when a side reads
@@ -476,16 +509,29 @@ def _linked(a: TextLine, b: TextLine, walls: np.ndarray) -> bool:
     return crossed.mean() < WALLED
 
 
-def _cut(inside: np.ndarray, own: tuple[int, int, int, int], other: tuple[int, int, int, int]) -> None:
-    """Keep the side of `inside` toward `own`, halfway to `other`."""
-    if own[2] <= other[0]:
-        inside[:, (own[2] + other[0]) // 2 :] = False
-    elif other[2] <= own[0]:
-        inside[:, : (other[2] + own[0]) // 2] = False
-    elif own[3] <= other[1]:
-        inside[(own[3] + other[1]) // 2 :, :] = False
-    elif other[3] <= own[1]:
-        inside[: (other[3] + own[1]) // 2, :] = False
+def _parts(whole: np.ndarray, groups: list[list[TextLine]]) -> list[np.ndarray]:
+    """Each text's part of the region `whole` they share (balloons touching
+    each other): the pixels nearer to its lines than to any other text's.
+    The part follows the texts wherever they are: a straight cut between
+    texts both side by side and one above the other kept no side (Iron
+    Man's three balloons, page 3)."""
+    if len(groups) == 1:
+        return [whole]
+    height, width = whole.shape
+    seeds = np.full((height, width), 255, np.uint8)
+    owner = np.zeros((height, width), np.int32)
+    for number, group in enumerate(groups, 1):
+        for line in group:
+            x0, y0, x1, y1 = (max(0, v) for v in line.box)
+            seeds[y0:y1, x0:x1] = 0
+            owner[y0:y1, x0:x1] = number
+    # Each pixel's nearest seed pixel, by its label; a seed pixel's label
+    # tells its text.
+    _, nearest = cv2.distanceTransformWithLabels(seeds, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    text_of = np.zeros(int(nearest.max()) + 1, np.int32)
+    text_of[nearest[seeds == 0]] = owner[seeds == 0]
+    texts = text_of[nearest]
+    return [whole & (texts == number) for number in range(1, len(groups) + 1)]
 
 
 def _balloon(image: np.ndarray, lines: list[TextLine], inside: np.ndarray) -> Balloon:
@@ -494,8 +540,13 @@ def _balloon(image: np.ndarray, lines: list[TextLine], inside: np.ndarray) -> Ba
     balloon = Balloon(_reading(lines), (x0, y0, x1, y1), _color(image, inside))
     tx0, ty0, tx1, ty1 = balloon.text_box
     # Leaked through a gap into the panel: a shape filling little of its
-    # box (a balloon fills 70% of it, a caption all of it).
-    leaked = len(xs) / max(1, (x1 - x0) * (y1 - y0)) < MIN_FILL
+    # box (a balloon fills 70% of it, a caption all of it). Its tail is
+    # left out, thinner than a line: a long one fills little of the box
+    # (Iron Man's, page 3, 53%).
+    size = max(3, int(balloon.line_height))
+    body = cv2.morphologyEx(_solid(inside), cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (size, size)))
+    bys, bxs = np.nonzero(body)
+    leaked = not len(bxs) or len(bxs) / max(1, (bxs.max() - bxs.min()) * (bys.max() - bys.min())) < MIN_FILL
     if leaked or x1 - x0 > OPEN_WIDTH * (tx1 - tx0) + OPEN_MARGIN_X or y1 - y0 > OPEN_HEIGHT * (ty1 - ty0) + OPEN_MARGIN_Y:
         balloon.open = True
         balloon.box = balloon.text_box

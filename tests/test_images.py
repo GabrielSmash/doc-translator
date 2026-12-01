@@ -787,3 +787,149 @@ def test_the_lines_take_the_balloons_shape():
     middle = max(widths[1:-1])
     assert len(lettered) >= 4 and widths[0] < middle and widths[-1] < middle
     assert not any(re.search(r"(?:^|\s)\w{1,2}$", line) for line in lettered[:-1])
+
+
+def test_a_line_read_below_the_engines_cut_is_read_again(monkeypatch):
+    """The engine drops lines it reads less surely than 0.5: "US INTO ONE",
+    read "OE" (0.48, Iron Man page 4), was neither translated nor erased.
+    Every line comes back and is read again alone, in its box too (with
+    room, small letters take in some of the next line); still unsure, it
+    is dropped. No line is turned upside down."""
+    from doc_translator.images import ocr as ocr_
+
+    class Engine:
+        def __call__(self, image, use_det=None, use_cls=None):
+            assert use_cls is False
+            if use_det is False:
+                tight = image.shape[0] <= 30
+                return [["US INTO ONE", 0.94 if tight else 0.83]], None
+            return [[[[10, 10], [90, 10], [90, 40], [10, 40]], "OE", 0.48]], None
+
+    monkeypatch.setattr(ocr_, "_engine", lambda: Engine())
+    assert [line.text for line in ocr_.read(np.full((60, 120, 3), 255, np.uint8))] == ["US INTO ONE"]
+
+    class Unsure(Engine):
+        def __call__(self, image, use_det=None, use_cls=None):
+            if use_det is False:
+                return [["OE", 0.3]], None
+            return [[[[10, 10], [90, 10], [90, 40], [10, 40]], "OE", 0.48]], None
+
+    monkeypatch.setattr(ocr_, "_engine", lambda: Unsure())
+    assert ocr_.read(np.full((60, 120, 3), 255, np.uint8)) == []
+
+
+def test_small_letters_are_read_in_the_page_enlarged_too(monkeypatch):
+    """Iron Man's letters, 17 pixels tall: the detector leaves out whole
+    lines ("UNDERSTUDIES?", "THE BUILDING!") it finds in the page enlarged.
+    Its lines are added where the page's are not, and one read more surely
+    takes the place of the page's; Spider-Man's, 37 pixels, are read once."""
+    from doc_translator.images import ocr as ocr_
+
+    def quad(x0, y0, x1, y1):
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+    calls = []
+
+    class Engine:
+        def __call__(self, image, use_det=None, use_cls=None):
+            scale = image.shape[0] // 100
+            calls.append(scale)
+            found = [[quad(10, 10, 90, 27), "SERIOUSLY,", 0.97], [quad(10, 30, 90, 47), "RHOOES?", 0.9]]
+            if scale == 2:
+                found = [[[[x * 2, y * 2] for x, y in box], text, score] for box, text, score in found]
+                found[1][1:] = ["RHODES?", 0.99]
+                found.append([quad(20, 100, 180, 134), "UNDERSTUDIES?", 0.94])
+            return found, None
+
+    monkeypatch.setattr(ocr_, "_engine", lambda: Engine())
+    lines = ocr_.read(np.full((100, 120, 3), 255, np.uint8))
+    assert [line.text for line in lines] == ["SERIOUSLY,", "RHODES?", "UNDERSTUDIES?"]
+    assert lines[2].box == (10, 50, 90, 67)  # in the page's pixels
+    calls.clear()
+
+    class Large(Engine):
+        def __call__(self, image, use_det=None, use_cls=None):
+            calls.append(1)
+            return [[quad(10, 10, 300, 47), "SERIOUSLY,", 0.97]], None
+
+    monkeypatch.setattr(ocr_, "_engine", lambda: Large())
+    ocr_.read(np.full((100, 400, 3), 255, np.uint8))
+    assert calls == [1]
+
+
+def test_a_comics_own_words_are_not_cut_into_rare_ones():
+    """A name no dictionary has ("ULTRON", "BHANG") was cut into rare words
+    ("ULT RON", "B HANG"), and translated so. A word the OCR read set apart
+    twice in the comic is one of its words, kept whole; words read joined
+    are still parted ("ULTRON'SCOMING!"), and a run read once ("THEWALL")
+    is no word of it."""
+    from doc_translator.images.text import own_words
+
+    texts = ["ULTRON", "WAIT! THAT'S NOT ULTRON...IT'S", "DR. BHANG...I NEED", "THAT DR.BHANG IS", "UP THEWALL"]
+    own = own_words(texts)
+    assert own == {"ultron", "bhang"}
+    assert respace("ULTRON'SCOMING!", own=own) == "ULTRON'S COMING!"
+    assert respace("DR.BHANG...INEED", own=own) == "DR.BHANG...I NEED"
+    assert respace("UP THEWALL", own=own) == "UP THE WALL"
+    assert respace("THEULTRONAGENDA", own=own) == "THE ULTRON AGENDA"
+
+
+def _ellipse(shape, center, axes) -> np.ndarray:
+    mask = np.zeros(shape, np.uint8)
+    cv2.ellipse(mask, center, axes, 0, 0, 360, 255, -1)
+    return mask > 0
+
+
+def test_balloons_touching_each_other_part_between_their_texts():
+    """Three balloons overlapping, no outline between them (Iron Man page 3):
+    one region. Its texts are side by side and one above the other at once,
+    and a straight cut between them kept no side: each pixel goes to the
+    text nearest to it."""
+    from doc_translator.images.ocr import TextLine
+
+    shape = (260, 640)
+    left, middle, right = _ellipse(shape, (110, 80), (90, 60)), _ellipse(shape, (300, 150), (110, 80)), _ellipse(shape, (520, 110), (100, 80))
+    whole = left | middle | right
+
+    def lines(x0, x1, y0, rows):
+        return [TextLine((x0, y0 + 18 * i, x1, y0 + 18 * i + 16), "TEXT", 1.0) for i in range(rows)]
+
+    # The left text's last line reaches below the middle text's first.
+    groups = [lines(60, 160, 40, 5), lines(230, 380, 100, 6), lines(460, 590, 60, 6)]
+    parts = balloons._parts(whole, groups)
+    for part, own, others in zip(parts, (left, middle, right), ((middle, right), (left, right), (left, middle))):
+        alone = own & ~others[0] & ~others[1]
+        assert (part & alone).sum() > 0.9 * alone.sum()
+    assert not (parts[0] & parts[1]).any() and sum(p.sum() for p in parts) == whole.sum()
+
+
+def test_a_balloons_tail_does_not_make_it_open():
+    """A long tail widens a balloon's box: it filled 53% of it (Iron Man
+    page 3), as a region leaked into the panel does. The tail, thinner than
+    a line, is left out of the measure."""
+    from doc_translator.images.ocr import TextLine
+
+    image = np.full((300, 300, 3), 40, np.uint8)
+    inside = _ellipse((300, 300), (120, 100), (90, 70))
+    tail = np.zeros((300, 300), np.uint8)
+    cv2.line(tail, (170, 150), (290, 290), 255, 6)
+    inside |= tail > 0
+    image[inside] = 255
+    lines = [TextLine((70, 70 + 18 * i, 170, 86 + 18 * i), "TEXT", 1.0) for i in range(4)]
+    ys, xs = np.nonzero(inside)
+    assert len(xs) / ((xs.max() - xs.min()) * (ys.max() - ys.min())) < balloons.MIN_FILL
+    assert not balloons._balloon(image, lines, inside).open
+
+
+def test_balloons_joined_by_a_neck_are_two_texts():
+    """Two balloons joined by a neck, nothing between their lines ("...ENOUGH
+    TIME ON UNDERSTUDIES?" over "CHILDREN! PROTECT YOUR FATHER!", Iron Man
+    page 3): the gap between them is much wider than their lines'."""
+    from doc_translator.images.ocr import TextLine
+
+    first = [TextLine((100, 17 * i, 200, 17 * i + 18), "TEXT", 1.0) for i in range(5)]
+    second = [TextLine((120, 97 + 17 * i, 220, 97 + 17 * i + 18), "TEXT", 1.0) for i in range(3)]
+    assert balloons._paragraphs(first + second) == [first, second]
+    # One text, its lines evenly apart, stays whole.
+    even = [TextLine((100, 17 * i, 200, 17 * i + 18), "TEXT", 1.0) for i in range(8)]
+    assert balloons._paragraphs(even) == [even]

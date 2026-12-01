@@ -10,6 +10,7 @@ the list, known words, long ones first: "MYNAME" is then "MYNA ME".
 
 import math
 import re
+from collections import Counter
 from functools import cache
 
 from ..languages import EN_PT_BR, LanguagePair
@@ -35,8 +36,28 @@ def join(lines: list[str]) -> str:
     return text
 
 
-def respace(text: str, languages: LanguagePair = EN_PT_BR) -> str:
-    """`text` with the spaces of its runs of letters put back."""
+# A word the OCR read set apart (between spaces, signs or a line's ends) this
+# many times in a document is one of its words, though no dictionary has it:
+# a name ("ULTRON", "BHANG", Iron Man). Found once, it can be words read
+# joined ("THEWALL").
+OWN_WORD_USES = 2
+OWN_WORD = re.compile(r"(?<![A-Za-z'])[A-Za-z]{4,}(?=(?:'[Ss])?(?![A-Za-z']))")
+
+
+def own_words(texts: list[str], languages: LanguagePair = EN_PT_BR) -> frozenset[str]:
+    """The words of a document's `texts` (its lines, as read) the dictionary
+    lacks, read set apart at least OWN_WORD_USES times, lowercase."""
+    dictionary = source_spelling(languages)
+    if dictionary is None:
+        return frozenset()
+    uses = Counter(match.group(0).lower() for text in texts for match in OWN_WORD.finditer(text))
+    return frozenset(word for word, count in uses.items() if count >= OWN_WORD_USES and not _known(word, dictionary))
+
+
+def respace(text: str, languages: LanguagePair = EN_PT_BR, own: frozenset[str] = frozenset()) -> str:
+    """`text` with the spaces of its runs of letters put back. `own`: the
+    document's own words (`own_words`), kept whole ("ULTRON", not "ULT
+    RON")."""
     dictionary = source_spelling(languages)
     if dictionary is None:
         return text
@@ -47,8 +68,8 @@ def respace(text: str, languages: LanguagePair = EN_PT_BR) -> str:
         # A letter before a hyphen is a word ("X" of "THEX-RAYS").
         hyphen = text[match.end() : match.end() + 1] == "-"
         if ranks:
-            return " ".join(_split_by_use(match.group(0), dictionary, ranks, hyphen, common))
-        return " ".join(_split(match.group(0), dictionary, common, hyphen))
+            return " ".join(_split_by_use(match.group(0), dictionary, ranks, hyphen, common, own=own))
+        return " ".join(_split(match.group(0), dictionary, common, hyphen, own))
 
     # A "!" between letters, or starting a word before them, is a misread I.
     # A J before a period is an initial ("J.JONAH"), not a misread I.
@@ -142,7 +163,9 @@ def _known(word: str, dictionary: Spelling) -> bool:
     return dictionary.has(base) or dictionary.has(base.capitalize())
 
 
-def _split(run: str, dictionary: Spelling, common: frozenset[str], hyphen: bool = False) -> list[str]:
+def _split(
+    run: str, dictionary: Spelling, common: frozenset[str], hyphen: bool = False, own: frozenset[str] = frozenset()
+) -> list[str]:
     """The words of `run`: as many letters as possible in known words, long
     words before short ones, and common words in a tie."""
 
@@ -150,7 +173,7 @@ def _split(run: str, dictionary: Spelling, common: frozenset[str], hyphen: bool 
     def known(word: str) -> bool:
         if len(word) == 1:
             return word in "ai"
-        return dictionary.has(word) or dictionary.has(word.capitalize())
+        return word in own or dictionary.has(word) or dictionary.has(word.capitalize())
 
     def score(piece: str, last: bool) -> int:
         word = piece.strip("'")
@@ -192,6 +215,7 @@ def _split_by_use(
     hyphen: bool = False,
     common: frozenset[str] = frozenset(),
     with_cost: bool = False,
+    own: frozenset[str] = frozenset(),
 ):
     """The words of `run` most likely together: the least total cost, a
     word's cost being log(rank * log N). A word the dictionary has and the
@@ -229,6 +253,10 @@ def _split_by_use(
             if ending in CONTRACTIONS and "'" not in base and len(base) > 1:
                 return cost(base, False)
             return unknown * len(word)
+        if word in own:
+            # The document's own word costs as a known rare one: less than
+            # the rare words it holds ("ULT" + "RON").
+            return rarest
         rank = rank_of(word)
         if not known(word):
             return unknown * (1 if rank is not None else len(word))

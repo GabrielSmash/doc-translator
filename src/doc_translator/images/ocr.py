@@ -30,7 +30,10 @@ class TextLine:
 def _engine():
     from rapidocr_onnxruntime import RapidOCR
 
-    return RapidOCR()
+    # Every line comes back, however unsure: one read below the engine's
+    # own cut (0.5) is read again here ("US INTO ONE" read "OE", 0.48,
+    # Iron Man page 4), and dropped only if still unsure (MIN_SCORE).
+    return RapidOCR(text_score=0.0)
 
 
 # A line slanted this many degrees or more is lettered slanted; lettering
@@ -44,11 +47,43 @@ RETRY_SCORE = 0.85
 RETRY_ROOM = 1 / 3  # of the line's height, on each side
 
 
+# A line read less surely than this, even read again, is not text (the
+# engine's own cut).
+MIN_SCORE = 0.5
+
+# Letters this tall or shorter, in pixels, are small for the OCR's detector:
+# it leaves out whole lines of them (Iron Man's, 17 pixels: "UNDERSTUDIES?",
+# "THE BUILDING!"), and finds them in the page enlarged this many times.
+# Spider-Man's, 37 pixels, are read whole as they are.
+SMALL_LETTERS = 24
+ENLARGED = 2
+# A line of the enlarged page is one of the page's when this share of the
+# smaller of their boxes is in both.
+SAME_BOX = 0.3
+
+
 def read(image: np.ndarray) -> list[TextLine]:
     """Lines of `image` (BGR), as the OCR finds them."""
-    result, _ = _engine()(image)
+    lines = _lines(image)
+    small = bool(lines) and float(np.median([line.letter_height for line in lines])) <= SMALL_LETTERS
+    if small:
+        lines = _merged(lines, _lines(image, ENLARGED))
+    lines = [_again(image, line, small) if line.score < RETRY_SCORE else line for line in lines]
+    lines = [line for line in lines if line.score >= MIN_SCORE and line.text.strip()]
+    return [_widened(image, line, lines) for line in lines]
+
+
+def _lines(image: np.ndarray, scale: float = 1) -> list[TextLine]:
+    """The engine's lines of `image` read `scale` times larger, their boxes
+    in `image`'s pixels."""
+    if scale != 1:
+        image = cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    # No line of a page is upside down: the engine's turn finder turned some
+    # ("YOU HOLD DOWN" read "NMOA4OHNOK", Iron Man page 4).
+    result, _ = _engine()(image, use_cls=False)
     lines = []
     for box, text, score in result or []:
+        box = [(x / scale, y / scale) for x, y in box]
         xs = [point[0] for point in box]
         ys = [point[1] for point in box]
         line = TextLine((int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))), text, float(score))
@@ -58,8 +93,30 @@ def read(image: np.ndarray) -> list[TextLine]:
             line.angle = angle
             line.height = (math.dist(box[0], box[3]) + math.dist(box[1], box[2])) / 2
             line.quad = tuple((int(x), int(y)) for x, y in box)
-        lines.append(_again(image, line) if line.score < RETRY_SCORE else line)
-    return [_widened(image, line, lines) for line in lines]
+        lines.append(line)
+    return lines
+
+
+def _merged(lines: list[TextLine], enlarged: list[TextLine]) -> list[TextLine]:
+    """`lines`, with the lines of the enlarged page they leave out, and
+    each one read more surely there in its place (one line for one: an
+    enlarged line over two of the page's is not taken for them)."""
+    lines = list(lines)
+    for line in enlarged:
+        over = [i for i, other in enumerate(lines) if _shared(line.box, other.box) > SAME_BOX]
+        if not over:
+            lines.append(line)
+        elif len(over) == 1 and line.score > lines[over[0]].score and len(line.text) >= len(lines[over[0]].text):
+            lines[over[0]] = line
+    return lines
+
+
+def _shared(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    """The share of the smaller of boxes `a` and `b` that is in both."""
+    width = min(a[2], b[2]) - max(a[0], b[0])
+    height = min(a[3], b[3]) - max(a[1], b[1])
+    smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
+    return max(0, width) * max(0, height) / max(1, smaller)
 
 
 def read_crop(image: np.ndarray) -> list[TextLine]:
@@ -80,18 +137,30 @@ def read_line(crop: np.ndarray) -> tuple[str, float] | None:
     return (result[0][0], float(result[0][1])) if result and result[0][0].strip() else None
 
 
-def _again(image: np.ndarray, line: TextLine) -> TextLine:
+def _again(image: np.ndarray, line: TextLine, small: bool = False) -> TextLine:
+    """`line` read again alone: with room around its box, and in its box
+    alone (with room, a line of small letters takes in some of the next:
+    "LITTLE HELP?" 0.83 with room, 0.94 without), enlarged too if `small`.
+    The surest reading is kept."""
     x0, y0, x1, y1 = line.box
     room = int((y1 - y0) * RETRY_ROOM)
-    crop = image[max(0, y0 - room) : y1 + room, max(0, x0 - room) : x1 + room]
-    result, _ = _engine()(crop, use_det=False, use_cls=False)
-    if result:
-        text, score = result[0][0], float(result[0][1])
-        # A reading that only drops characters tells nothing new and loses
-        # what it drops ("12t", the cover's "12¢", read again "12").
-        if score > line.score and score >= RETRY_SCORE and text.strip() and not _drops(line.text, text):
-            return TextLine(line.box, text, score, line.angle, line.height, line.quad)
-    return line
+    crops = [image[max(0, y0 - room) : y1 + room, max(0, x0 - room) : x1 + room]]
+    if line.score < MIN_SCORE:
+        crops.append(image[max(0, y0) : y1, max(0, x0) : x1])
+    if small:
+        crops += [cv2.resize(crop, None, fx=ENLARGED, fy=ENLARGED, interpolation=cv2.INTER_CUBIC) for crop in crops]
+    best = line
+    for crop in crops:
+        if not crop.size:
+            continue
+        result, _ = _engine()(crop, use_det=False, use_cls=False)
+        if result:
+            text, score = result[0][0], float(result[0][1])
+            # A reading that only drops characters tells nothing new and loses
+            # what it drops ("12t", the cover's "12¢", read again "12").
+            if score > best.score and score >= RETRY_SCORE and text.strip() and not _drops(line.text, text):
+                best = TextLine(line.box, text, score, line.angle, line.height, line.quad)
+    return best
 
 
 # Ink darker than this is lettering, for a line's ends.

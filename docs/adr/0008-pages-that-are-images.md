@@ -644,3 +644,37 @@ into those lines (`typeset._arrange`):
 - a block off the room's middle costs a little, per line.
 
 Words are broken where it pays, not only for 0.1 of size more.
+
+### Revision: a modern comic's smaller letters (Iron Man, 2020)
+
+A digital comic at 1240 pixels wide letters at 17 pixels, half Spider-Man's
+37. Run on it, the process left English letters under the translation and
+cut names; four causes, each with its rule:
+
+- **Lines the engine drops.** RapidOCR drops the lines it reads less surely
+  than 0.5 before they can be read again: "US INTO ONE" read "OE" (0.48)
+  was neither translated nor erased. The engine returns every line; each
+  unsure one is read again alone, in its box with and without room around
+  it (with room, small letters take in some of the next line), and dropped
+  only if still under 0.5. The engine's turn finder is off: no line of a
+  page is upside down, and it turned "YOU HOLD DOWN" ("NMOA4OHNOK").
+- **Lines the detector leaves out.** At 17 pixels the detector leaves out
+  whole lines ("UNDERSTUDIES?", "THE BUILDING!") it finds in the page
+  enlarged twice. Where the page's median letter is 24 pixels or less, the
+  page is read enlarged too; its lines are added where the page's are not,
+  and one read more surely takes the place of the page's line.
+- **Names cut into rare words.** Respacing cut what no dictionary has into
+  rare words ("ULT RON", "B HANG", "BA IN TRON I CS"), and they were
+  translated so. A word the OCR read set apart twice in the comic is one of
+  its own words, kept whole (`text.own_words`); read once ("THEWALL"), it
+  can be words read joined.
+- **Balloons touching each other.** A region shared by texts was cut
+  straight between them, which keeps no side when texts are side by side
+  and one above the other at once (three balloons, page 3): each pixel now
+  goes to the text nearest to it. Two balloons joined by a neck with nothing
+  between their lines are told by a gap much wider than their lines'
+  (0.4 of a line more than the text's usual one). And a balloon's tail is
+  left out of the measure of how much of its box it fills: a long tail made
+  it look leaked into the panel, so open, its text lettered in the
+  original's box (Spider-Man's "UGH!", "OOF!", "BROTHER, YOU'RE LIVING...",
+  page 3, were open for this too).

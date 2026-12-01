@@ -11,7 +11,7 @@ import pymupdf
 from ..align import locate
 from ..images import balloons as balloons_
 from ..images import clean, emphasis, image_pages, missed, ocr, typeset
-from ..images.text import join, respace
+from ..images.text import join, own_words, respace
 from ..result import Result
 from ..translators.base import Translator, Unit
 
@@ -72,10 +72,14 @@ def translate_pages(doc: pymupdf.Document, pages: list[int], translator: Transla
 
     measured = [[emphasis.measure(image, b) for b in page_balloons] for _, _, image, page_balloons in found]
     plain = emphasis.plain_stroke([words for page_words in measured for words in page_words])
+    # Names are told from words read joined by the whole comic's lines.
+    own = own_words([line.text for *_, page_balloons in found for b in page_balloons for line in b.lines])
+    if own:
+        log.debug("The comic's own words: %s", ", ".join(sorted(own)))
     units = []
     for (*_, page_balloons), page_words in zip(found, measured):
         for balloon, words in zip(page_balloons, page_words):
-            text = respace(join([line.text for line in balloon.lines]))
+            text = respace(join([line.text for line in balloon.lines]), own=own)
             units.append(Unit(text, segments=emphasis.phrases(balloon, words, text, plain), kind="balloon"))
     translations = iter(translator.translate_units(units))
     languages = getattr(translator, "languages", None)
