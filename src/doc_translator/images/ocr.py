@@ -68,6 +68,12 @@ def read(image: np.ndarray) -> list[TextLine]:
     small = bool(lines) and float(np.median([line.letter_height for line in lines])) <= SMALL_LETTERS
     if small:
         lines = _merged(lines, _lines(image, ENLARGED))
+    # Light letters on a dark box are read in pieces ("ndustrialistTonyStark
+    # was", Iron Man page 2) and whole in the page's negative.
+    # In gray: the negative of a blue box's colors is orange, its letters
+    # less apart from it.
+    negative = cv2.cvtColor(255 - cv2.cvtColor(image, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
+    lines = _negative_merged(image, lines, _lines(negative))
     lines = [_again(image, line, small) if line.score < RETRY_SCORE else line for line in lines]
     lines = [line for line in lines if line.score >= MIN_SCORE and line.text.strip()]
     return [_widened(image, line, lines) for line in lines]
@@ -97,18 +103,53 @@ def _lines(image: np.ndarray, scale: float = 1) -> list[TextLine]:
     return lines
 
 
-def _merged(lines: list[TextLine], enlarged: list[TextLine]) -> list[TextLine]:
-    """`lines`, with the lines of the enlarged page they leave out, and
-    each one read more surely there in its place (one line for one: an
-    enlarged line over two of the page's is not taken for them)."""
+def _merged(lines: list[TextLine], other: list[TextLine]) -> list[TextLine]:
+    """`lines`, with the lines of another reading of the page (enlarged, its
+    negative) they leave out; one read more surely takes the place of the
+    page's, one read whole the place of its pieces."""
     lines = list(lines)
-    for line in enlarged:
-        over = [i for i, other in enumerate(lines) if _shared(line.box, other.box) > SAME_BOX]
+    for line in other:
+        over = [i for i, old in enumerate(lines) if _shared(line.box, old.box) > SAME_BOX]
         if not over:
             lines.append(line)
         elif len(over) == 1 and line.score > lines[over[0]].score and len(line.text) >= len(lines[over[0]].text):
             lines[over[0]] = line
     return lines
+
+
+def _negative_merged(image: np.ndarray, lines: list[TextLine], negative: list[TextLine]) -> list[TextLine]:
+    """`lines`, with the lines of the page's negative of light letters: one
+    takes the place of the pieces the page's reading made of it, read whole
+    there. Its other lines are left out: dark letters are read in the page
+    itself, and the negative reads the art's marks ("Mm", "云", Spider-Man's
+    pages 7 and 15)."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    for line in negative:
+        over = [i for i, old in enumerate(lines) if _shared(line.box, old.box) > SAME_BOX]
+        # Its pieces can overlap each other (read by the enlarged page too):
+        # it is to hold as much as the longest.
+        letters = max((_letter_count(lines[i].text) for i in over), default=0)
+        if line.score >= RETRY_SCORE and _light_letters(gray, line.box) and _letter_count(line.text) >= letters:
+            lines = [old for i, old in enumerate(lines) if i not in over] + [line]
+    return lines
+
+
+# Letters lighter than their ground: the brightest pixels of the line's box
+# are farther from its middle tone than the darkest (letters are the fewer).
+LIGHT_SHARE = 10  # percentiles at each end
+
+
+def _light_letters(gray: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+    x0, y0, x1, y1 = box
+    crop = gray[max(0, y0) : y1, max(0, x0) : x1]
+    if not crop.size:
+        return False
+    low, middle, high = np.percentile(crop, (LIGHT_SHARE, 50, 100 - LIGHT_SHARE))
+    return high - middle > middle - low
+
+
+def _letter_count(text: str) -> int:
+    return sum(c.isascii() and c.isalnum() for c in text)
 
 
 def _shared(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:

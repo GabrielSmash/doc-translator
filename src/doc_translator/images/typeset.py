@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 import pymupdf
 
-from .balloons import Balloon
+from .balloons import Balloon, lettered
 
 FONT_DIR = files("doc_translator.images") / "fonts"
 FONT = "ComicNeue-Bold.ttf"
@@ -63,17 +63,22 @@ def write(
     scale: float,
     emphasized: list[tuple[int, int]] = (),
     hyphenate: Callable[[str], list[int]] | None = None,
+    largest: float = 1.0,
+    draw: bool = True,
 ) -> float:
-    """Letter `text` (in capitals) in `balloon` on `page` (`prepare`d); `scale`: page
+    """Letter `text` (in capitals where the balloon is) in `balloon` on `page` (`prepare`d); `scale`: page
     units per image pixel; `emphasized`: spans of `text` lettered in bold
     italic; `hyphenate`: where a word may be broken (`hyphenator`). Returns
     the size used, as a share of the original's (below MIN_SCALE when even
     the smallest did not fit). The original is the size whose capitals are
-    as tall as the balloon's, in their color."""
+    as tall as the balloon's, in their color. `largest`: the largest size
+    taken, as such a share; `draw`: False only measures the size."""
     spans = [(m.start(), m.end()) for m in re.finditer(r"\S+", text)]
     if not spans:
         return 1.0
-    words = [text[start:end].upper() for start, end in spans]
+    # Print keeps its case (a recap page's prose); lettering is in capitals.
+    capitals = lettered(" ".join(line.text for line in balloon.lines))
+    words = [text[start:end].upper() if capitals else text[start:end] for start, end in spans]
     heavy = [any(start < e and s < end for s, e in emphasized) for start, end in spans]
     fonts = [_font(EMPHASIS_FONT) if h else _font() for h in heavy]
     room = _room(balloon)
@@ -124,7 +129,7 @@ def write(
     # words at a line's end. Filled from the top, the lines kept the
     # original text's place and were left ragged.
     best = None
-    for step in STEPS:
+    for step in (step for step in STEPS if step <= largest + 1e-9):
         found = _arrange(widths(base * step), joined, dash, loose, room, base * step, guide, pivot[0])
         if found and (best is None or found[0] + SIZE_COST * (1 - step) / STEP < best[0]):
             best = (found[0] + SIZE_COST * (1 - step) / STEP, step, found[1])
@@ -133,6 +138,8 @@ def write(
     else:
         step = STEPS[-1] * 0.8
         lines = _fit(widths(base * step), room, base * step, centers[0], force=True, guide=guide, joined=joined, dash=dash)
+    if not draw:
+        return step
     sizes = widths(base * step)
     size = base * step
     space = _font().text_length(" ", fontsize=size)
@@ -140,6 +147,8 @@ def write(
     # PyMuPDF turns text counterclockwise for a positive angle.
     morph = (pymupdf.Point(pivot[0] * scale, pivot[1] * scale), pymupdf.Matrix(-angle)) if angle else None
     for first, last, x, baseline in lines:
+        if balloon.left:
+            x = tx0
         for index in range(first, last):
             piece, word, _ = pieces[index]
             page.insert_text(

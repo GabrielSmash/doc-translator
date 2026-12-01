@@ -678,3 +678,34 @@ cut names; four causes, each with its rule:
   it look leaked into the panel, so open, its text lettered in the
   original's box (Spider-Man's "UGH!", "OOF!", "BROTHER, YOU'RE LIVING...",
   page 3, were open for this too).
+
+### Revision: the comic's text and the scene's
+
+The comic's text is translated: its balloons and captions, and its
+informative pages (a recap, its credits). The scene's is left as drawn: a
+sign, a screen, a sound, a title over the art. Comic lettering is told by
+its capitals; print in both cases was taken for the scene's (or for a
+page's small print), and Iron Man's recap page went untranslated. Decided
+with the user: an informative page is worth translating.
+
+- **Read in the negative.** Light print on a dark box is read in pieces; in
+  the page's negative (in gray: the negative of a blue box's colors is
+  orange, its letters less apart from it) it is read whole. A line of the
+  negative takes the place of the pieces it covers where its letters are
+  lighter than their ground.
+- **Prose is the comic's text.** A line of print of 15 letters or more on a
+  dark ground is prose. Its box is often over a pattern that parts its
+  color into regions, so its lines are put together by their places alone,
+  in paragraphs; a list's lines (credits: each as long as its item, not the
+  paragraph's width) are an item each, lettered from the left.
+- **Print keeps its case and its names.** Its translation is not set in
+  capitals. Respacing it, a capital in a run starts a word
+  ("IronManCreatedby") and a word starting with one is a name
+  ("Ballesteros", not "Ball ester os"), unless it splits into ordinary
+  words ("Thankstohis").
+- **Erased from its ground.** Its letters are filled from the pattern
+  around them (inpainting), not painted with one color, which left dark
+  bands over the box's shading.
+- **One size.** A page's print is measured as one (the median of its
+  letters) and set as large as its block needing the smallest lets it be:
+  each item sized alone, a list's items were each of a size.

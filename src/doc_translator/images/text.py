@@ -64,12 +64,37 @@ def respace(text: str, languages: LanguagePair = EN_PT_BR, own: frozenset[str] =
     common = COMMON | languages.source_stopwords
     ranks = source_word_ranks(languages)
 
+    def words(run: str, hyphen: bool) -> list[str]:
+        if ranks:
+            return _split_by_use(run, dictionary, ranks, hyphen, common, own=own)
+        return _split(run, dictionary, common, hyphen, own)
+
     def split(match: re.Match) -> str:
         # A letter before a hyphen is a word ("X" of "THEX-RAYS").
         hyphen = text[match.end() : match.end() + 1] == "-"
-        if ranks:
-            return " ".join(_split_by_use(match.group(0), dictionary, ranks, hyphen, common, own=own))
-        return " ".join(_split(match.group(0), dictionary, common, hyphen, own))
+        run = match.group(0)
+        if run.isupper() or not any(c.islower() for c in run):
+            return " ".join(words(run, hyphen))
+        # Print, in both cases: a capital in a run starts a word
+        # ("IronManCreatedby"), and a word starting with one is a name
+        # ("Ballesteros", not "Ball ester os"), unless it is words of the
+        # language's own ("Thankstohis").
+        parts = []
+        for piece in re.split(r"(?<=[a-z'])(?=[A-Z])", run):
+            found = words(piece, hyphen)
+            # Read for others, its letters make no words of print ("Lozano":
+            # "I oz a no", the lone L read as an I).
+            # Its first word, the one with the capital, is a word, not an
+            # abbreviation ("Stroman": "St roman").
+            ordinary = (
+                "".join(found) == piece
+                and len(found[0]) >= MIN_FIRST
+                and all(_ordinary(w, dictionary, ranks) for w in found)
+            )
+            if piece[:1].isupper() and len(found) > 1 and not ordinary:
+                found = [piece]
+            parts += found
+        return " ".join(parts)
 
     # A "!" between letters, or starting a word before them, is a misread I.
     # A J before a period is an initial ("J.JONAH"), not a misread I.
@@ -82,6 +107,20 @@ def respace(text: str, languages: LanguagePair = EN_PT_BR, own: frozenset[str] =
     # After the spaces: a price can be joined to the next line's word
     # ("12t" + "GROUP": "12tGROUP", the cover).
     return CENTS.sub(r"\1¢", text)
+
+
+# A word of print's run is ordinary at this rank or under; its first, this
+# long at least.
+ORDINARY_RANK = 20000
+MIN_FIRST = 3
+
+
+def _ordinary(word: str, dictionary: Spelling, ranks: dict[str, int] | None) -> bool:
+    """A word of the language written in small letters, often used."""
+    lower = word.lower()
+    if len(lower) == 1:
+        return lower in "ai"
+    return dictionary.has(lower) and (ranks is None or ranks.get(lower, ORDINARY_RANK + 1) <= ORDINARY_RANK)
 
 
 # A price in cents, its sign read as a letter ("12t" for the cover's "12¢").

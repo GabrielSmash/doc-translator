@@ -219,3 +219,13 @@ def test_the_storys_words_are_confirmed_by_the_fast_engine():
     llm.reference = {"web": "teia", "radiation": "radiação"}
     assert ComicStory(llm).confirmed_names({"web": "aranha", "radiation": "radiação"}, {}, words=True) == {"web": "teia", "radiation": "radiação"}
     assert "how is the word \"web\" translated" in llm.prompts[0][0]["content"]
+
+
+def test_print_in_a_comic_in_capitals_keeps_its_case():
+    """A comic lettered in capitals has its translations in capitals; its
+    print (a recap page's prose, in both cases) keeps the translation's."""
+    story = ComicStory(FakeLLM([]))
+    story.capitals = True
+    assert story.finish("SURRENDER.", "Renda-se.") == "RENDA-SE."
+    recap = "Tony's living his worst nightmare: he's convinced he's merely a simulation."
+    assert story.finish(recap, "Tony vive seu pior pesadelo.") == "Tony vive seu pior pesadelo."

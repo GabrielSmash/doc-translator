@@ -86,6 +86,10 @@ class Balloon:
     room_mask: np.ndarray | None = field(default=None, repr=False)
     ink: tuple[int, int, int] = (0, 0, 0)  # the letters' color, BGR
     cap_height: float = 0.0  # the letters' capitals, in pixels; 0 if not measured
+    # Print on a patterned ground (a recap page's box): erased by filling its
+    # letters from the ground around them, not with one color.
+    textured: bool = False
+    left: bool = False  # lettered from its text's left (a list's item), not centered
 
     @property
     def text_box(self) -> tuple[int, int, int, int]:
@@ -123,6 +127,7 @@ def find(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
     region_of = np.zeros((height, width), np.int32)
     regions: dict[int, dict] = {}
     owners: dict[int, list[TextLine]] = {}
+    prose: list[TextLine] = []
 
     def region_at(x: int, y: int) -> int:
         if region_of[y, x]:
@@ -180,7 +185,13 @@ def find(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
             number = region_at(x, y)
             if regions[number]["area"] >= MIN_REGION_SHARE * (x1 - x0) * (y1 - y0):
                 votes[number] = votes.get(number, 0) + 1
-        if not votes and _lettered(line.text):
+        if not votes and _prose(line.text):
+            # Print on a dark ground: a box of prose (a recap page, its
+            # credits), often over a pattern that parts its color. Its lines
+            # are put together by their places alone (`_prose_blocks`).
+            prose.append(line)
+            continue
+        if not votes and lettered(line.text):
             # No light inside around the line: a balloon of a dark color, its
             # letters lighter (white on the cover's red question mark). Its
             # region is the one of its color, not of light pixels. Dark art
@@ -207,7 +218,7 @@ def find(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
             # The page's background, or a panel's: text written on it with
             # nothing around ("FANTASY! THRILLS!", a caption in the margin)
             # is open text, the rest is over the art.
-            own = [line for line in own if _flat_around(line, whole, lines, walls) and _lettered(line.text)]
+            own = [line for line in own if _flat_around(line, whole, lines, walls) and lettered(line.text)]
             if not own:
                 continue
         # One region can hold several texts: balloons touching each other,
@@ -224,6 +235,7 @@ def find(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
         for group, inside in zip(groups, _parts(whole, groups)):
             if inside.any():
                 balloons.append(_balloon(image, group, inside))
+    balloons += _prose_blocks(image, prose)
     return reading_order(_fragments_joined(balloons), panels(gray))
 
 
@@ -317,7 +329,58 @@ def _walls_in(image: np.ndarray, region: np.ndarray, walls: np.ndarray) -> np.nd
     return np.where(gray < own - COLOR_TOLERANCE, 255, 0).astype(np.uint8) & walls
 
 
-def _lettered(text: str) -> bool:
+# A line of print this long is the comic's text, not the scene's: prose in a
+# box (a recap page, its credits: Iron Man page 2). The scene's print, a
+# sign or a screen's, is short.
+PROSE_LETTERS = 15
+# Around a block of prose, its box's room, in line heights.
+PROSE_ROOM = 0.6
+
+
+def _prose(text: str) -> bool:
+    """A line of print, not lettering, long enough to be prose."""
+    return not lettered(text) and sum(c.isalpha() for c in text) >= PROSE_LETTERS
+
+
+# A paragraph's lines fill its width, but its last; a list's (credits:
+# "Writers_...", "Artist_...") are as long as each item: this share of the
+# longest, at the middle.
+FULL_LINE = 0.85
+
+
+def _items(lines: list[TextLine]) -> list[list[TextLine]]:
+    """`lines` of prose as one paragraph, or as a list's items, a line each."""
+    lines = sorted(lines, key=lambda line: line.box[1])
+    widths = [line.box[2] - line.box[0] for line in lines]
+    if len(lines) < 3 or float(np.median(widths[:-1])) >= FULL_LINE * max(widths):
+        return [lines]
+    return [[line] for line in lines]
+
+
+def _prose_blocks(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
+    """Open texts of the lines of prose on a dark ground: lines one under
+    the other in paragraphs, each written within its lines' room."""
+    height, width = image.shape[:2]
+    no_walls = np.zeros((height, width), np.uint8)
+    blocks = []
+    for group in _groups(lines, no_walls):
+        parts = _paragraphs(group)
+        for paragraph in (item for part in parts for item in _items(part)):
+            x0, y0, x1, y1 = _box(paragraph)
+            reach = int(PROSE_ROOM * float(np.median([line.letter_height for line in paragraph])))
+            room = np.zeros((height, width), bool)
+            room[max(0, y0 - reach) : y1 + reach, max(0, x0 - reach) : x1 + reach] = True
+            balloon = Balloon(_reading(paragraph), (x0, y0, x1, y1), (0, 0, 0), open=True, textured=True)
+            balloon.left = len(paragraph) == 1 and not any(paragraph == part for part in parts)
+            # Its color is its ground's: the most common around its letters.
+            balloon.color = _color(image, room)
+            balloon.room_mask = _solid(room)
+            balloon.ink, balloon.cap_height = _lettering(image, balloon.lines, balloon.color)
+            blocks.append(balloon)
+    return blocks
+
+
+def lettered(text: str) -> bool:
     """Comic lettering: in capitals. Print on a page (a web address, a
     copyright, readers' letters) is not."""
     letters_ = [c for c in text if c.isalpha()]

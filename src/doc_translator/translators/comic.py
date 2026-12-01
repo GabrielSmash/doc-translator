@@ -154,7 +154,8 @@ class ComicStory:
         translation = interjected(text, translation, self.translator.languages.comic_interjections)
         # Lettered in capitals: "GOT You!" (the OCR's "You") was written
         # "Você me tem!" in a comic all in capitals.
-        return translation.upper() if self.capitals else translation
+        # Print in it (a recap page's prose) keeps its case.
+        return translation.upper() if self.capitals and _upper_share(text) >= COMIC_CAPITALS else translation
 
     def things(self, names: list[str], texts: list[str]) -> set[str]:
         """The names of `names` that are things, not someone: words of the

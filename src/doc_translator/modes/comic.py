@@ -104,12 +104,21 @@ def translate_pages(doc: pymupdf.Document, pages: list[int], translator: Transla
         scale = pymupdf.Rect(info["bbox"]).width / image.shape[1]
         if written:
             typeset.prepare(page)
-        for balloon, unit, translation in written:
+        located = [locate(unit.segments, translation.segments, translation.text) for _, unit, translation in written]
+        largest = _print_set_alike(page, written, located, scale, hyphenate)
+        for (balloon, unit, translation), spans in zip(written, located):
             log.debug("Page %d: %r -> %r", page.number + 1, unit.text, translation.text)
-            spans = locate(unit.segments, translation.segments, translation.text)
             result.emphasized += len(spans)
             result.emphasis_lost += [segment for segment, span in zip(unit.segments, spans) if span is None]
-            shrink = typeset.write(page, balloon, translation.text, scale, [span for span in spans if span], hyphenate)
+            shrink = typeset.write(
+                page,
+                balloon,
+                translation.text,
+                scale,
+                [span for span in spans if span],
+                hyphenate,
+                largest=largest if balloon.textured else 1.0,
+            )
             if shrink < typeset.MIN_SCALE:
                 result.shrunk.append(translation.text)
             result.balloons += 1
@@ -118,6 +127,23 @@ def translate_pages(doc: pymupdf.Document, pages: list[int], translator: Transla
     for text in result.not_erased:
         log.info("Left untranslated, its letters could not be erased: %s", text)
     return result
+
+
+def _print_set_alike(page, written, located, scale: float, hyphenate) -> float:
+    """The size of a page's print (a recap's paragraphs, its credits'
+    items), set alike: its letters measured as one (their median), and as
+    large as its block needing the smallest lets them be. Each measured
+    and sized alone, a list's items were each of a size."""
+    prints = [(b, t, s) for (b, _, t), s in zip(written, located) if b.textured]
+    if not prints:
+        return 1.0
+    caps = [b.cap_height for b, _, _ in prints if b.cap_height]
+    if caps:
+        for balloon, _, _ in prints:
+            balloon.cap_height = float(np.median(caps))
+    return min(
+        typeset.write(page, b, t.text, scale, [s for s in spans if s], hyphenate, draw=False) for b, t, spans in prints
+    )
 
 
 def _letters(text: str) -> str:

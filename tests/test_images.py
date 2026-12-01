@@ -849,12 +849,12 @@ def test_small_letters_are_read_in_the_page_enlarged_too(monkeypatch):
 
     class Large(Engine):
         def __call__(self, image, use_det=None, use_cls=None):
-            calls.append(1)
+            calls.append(image.shape[0])
             return [[quad(10, 10, 300, 47), "SERIOUSLY,", 0.97]], None
 
     monkeypatch.setattr(ocr_, "_engine", lambda: Large())
     ocr_.read(np.full((100, 400, 3), 255, np.uint8))
-    assert calls == [1]
+    assert calls and set(calls) == {100}  # the page and its negative, not enlarged
 
 
 def test_a_comics_own_words_are_not_cut_into_rare_ones():
@@ -933,3 +933,98 @@ def test_balloons_joined_by_a_neck_are_two_texts():
     # One text, its lines evenly apart, stays whole.
     even = [TextLine((100, 17 * i, 200, 17 * i + 18), "TEXT", 1.0) for i in range(8)]
     assert balloons._paragraphs(even) == [even]
+
+
+def test_light_letters_are_read_in_the_pages_negative():
+    """Light print on a dark box (Iron Man's recap, page 2) is read in
+    pieces ("ndustrialistTonyStark was"), whole in the page's negative: the
+    negative's line takes the place of its pieces where its letters are
+    lighter than their ground."""
+    from doc_translator.images import ocr as ocr_
+
+    def quad(x0, y0, x1, y1):
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+    image = np.full((60, 400, 3), 255, np.uint8)
+    image[10:40, 10:390] = 40  # the dark box
+    image[18:32, 20:380:6] = 250  # its light letters
+
+    class Engine:
+        def __call__(self, crop, use_det=None, use_cls=None):
+            if crop[25, 22, 0] < 100:  # the negative: its letters dark
+                return [[quad(15, 12, 385, 38), "Billionaire playboy and genius industrialist", 0.96]], None
+            return [[quad(15, 12, 150, 38), "Billionaire", 0.95], [quad(160, 12, 385, 38), "ndustrialist", 0.9]], None
+
+    monkeypatch_engine = Engine()
+    original = ocr_._engine
+    ocr_._engine = lambda: monkeypatch_engine
+    try:
+        lines = ocr_.read(image)
+    finally:
+        ocr_._engine = original
+    assert [line.text for line in lines] == ["Billionaire playboy and genius industrialist"]
+
+
+def test_prose_on_a_dark_ground_is_the_comics_text():
+    """A recap page's prose, in both cases, in a box over a pattern: a line
+    of print long enough is the comic's text, not the scene's (a sign). Its
+    lines are one paragraph by their places; a credits list's lines, as
+    long as each item, are an item each, lettered from the left."""
+    from doc_translator.images.ocr import TextLine
+
+    image = np.full((400, 700, 3), (90, 40, 20), np.uint8)
+    paragraph = [TextLine((50, 20 + 24 * i, 650, 42 + 24 * i), "a line of the recap that fills the box", 1.0) for i in range(3)]
+    paragraph.append(TextLine((200, 92, 500, 114), "and its last line, shorter", 1.0))
+    credits = [
+        TextLine((50, 200, 400, 222), "Writers_Dan Slott and Christos Gage", 1.0),
+        TextLine((50, 226, 250, 248), "Artist_Francesco Manna", 1.0),
+        TextLine((50, 252, 500, 274), "Assistant Editor_Shannon Andrews Ballesteros", 1.0),
+    ]
+    sign = TextLine((50, 330, 120, 352), "Exit", 1.0)
+    assert balloons._prose(paragraph[0].text) and not balloons._prose(sign.text)
+    assert not balloons._prose("WAIT! THAT'S NOT ULTRON...IT'S MACHINE MAN!")  # lettering
+    blocks = balloons._prose_blocks(image, paragraph + credits)
+    assert sorted(len(b.lines) for b in blocks) == [1, 1, 1, 4]
+    assert all(b.open and b.textured for b in blocks)
+    assert [b.left for b in blocks if len(b.lines) == 1] == [True] * 3
+    assert not next(b for b in blocks if len(b.lines) == 4).left
+
+
+def test_print_keeps_its_case_and_its_names():
+    """Print is set in both cases: a capital in a run starts a word
+    ("IronManCreatedby"), and a word starting with one is a name
+    ("Ballesteros" was "Ball ester os"; "Lozano", "I oz a no"), unless it is
+    ordinary words ("Thankstohis")."""
+    assert respace("IronManCreatedbyStanLee,") == "Iron Man Created by Stan Lee,"
+    assert respace("Assistant Editor_shannonAndrews Ballesteros") == "Assistant Editor_shannon Andrews Ballesteros"
+    assert respace("Cover_AlexanderLozano") == "Cover_Alexander Lozano"
+    assert respace("Larry Stroman,") == "Larry Stroman,"
+    assert respace("ThankstohisteamatStarkunlimited,") == "Thanks to his team at Stark unlimited,"
+    assert respace("kidnappedduringa routine") == "kidnapped during a routine"
+
+
+def test_a_pages_print_is_set_at_one_size():
+    """A credits list's items, each measured and sized alone, were each of a
+    size (Iron Man page 2). Measured, a block's size draws nothing; and no
+    block is set larger than the one needing the smallest."""
+    from doc_translator.images import typeset
+    from doc_translator.images.ocr import TextLine
+    from doc_translator.modes.comic import _print_set_alike
+    from doc_translator.translators.base import Unit
+
+    def item(y, text, cap):
+        return balloons.Balloon(
+            [TextLine((50, y, 50 + 14 * len(text), y + 24), text, 1.0)], (50, y, 50 + 14 * len(text), y + 24),
+            (90, 40, 20), open=True, cap_height=cap, textured=True, left=True,
+        )
+
+    short, long = item(20, "Artist_Francesco Manna", 15.0), item(60, "Writers_Dan Slott", 19.0)
+    page = pymupdf.open().new_page(width=800, height=300)
+    typeset.prepare(page)
+    assert typeset.write(page, short, "Artista: Francesco Manna", 1.0, draw=False) <= 1.0
+    assert not page.get_text("words")
+    written = [(short, None, Unit("Artista: Francesco Manna")), (long, None, Unit("Roteiristas: Dan Slott e Christos Gage, Jr."))]
+    largest = _print_set_alike(page, written, [[], []], 1.0, None)
+    assert short.cap_height == long.cap_height == 17.0
+    assert largest == min(typeset.write(page, b, u.text, 1.0, draw=False) for b, _, u in written)
+    assert typeset.write(page, short, "Artista: Francesco Manna", 1.0, largest=largest) <= largest

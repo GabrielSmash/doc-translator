@@ -14,6 +14,8 @@ INK_PAD = 4
 # A mark the OCR left out is at most this many line heights tall and wide.
 STRAY_SIZE = 1.5
 OPEN_PAD = 4
+# Pixels around a letter of print on a pattern its fill is taken from.
+INPAINT_RADIUS = 5
 # A shape of ink is a letter of an open balloon when this share of it is in
 # its lines' boxes; less, it runs out of them: art (page 6: hair under a
 # balloon's text).
@@ -59,7 +61,11 @@ def erase(image: np.ndarray, balloons: list[Balloon]) -> list[bool]:
         if _covered(image, balloon, paint) < MIN_COVERED:
             erased.append(False)
             continue
-        image[paint > 0] = balloon.color
+        if balloon.textured:
+            # Its ground's pattern and shading go on under its letters.
+            image[:] = cv2.inpaint(image, (paint > 0).astype(np.uint8) * 255, INPAINT_RADIUS, cv2.INPAINT_TELEA)
+        else:
+            image[paint > 0] = balloon.color
         erased.append(True)
     return erased
 
