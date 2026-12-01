@@ -25,7 +25,7 @@ class FakeLLM(LLMTranslator):
         self._table_cells = {}
         self._context_units = 3
         self._following_units = 0
-        self._comic = False
+        self._story = None
         self._grammar = None
         self._known = None
         self._spelling = None
@@ -35,9 +35,6 @@ class FakeLLM(LLMTranslator):
         self.cast = False  # False: skip reading a comic's characters
         self.grammar = None  # no LanguageTool in tests
         self._references = {}
-        self._cast_names = {}
-        self._story_terms = {}
-        self._capitals = False
         self.reference = None  # no fast engine in tests: {source: translation}
         self.spelling = None  # no dictionary download in tests
 
@@ -63,8 +60,11 @@ class FakeLLM(LLMTranslator):
 
         return Reference()
 
-    def _cast(self, texts):
-        return super()._cast(texts) if self.cast else ""
+    def _new_story(self):
+        story = super()._new_story()
+        if not self.cast:
+            story.read_cast = lambda texts: ""
+        return story
 
     def _chat(self, messages, schema=None, max_tokens=1024):
         self.prompts.append(messages)
@@ -621,6 +621,29 @@ def test_a_compound_translated_in_part_and_a_repeated_word_are_found():
     assert repeated_words("GO!", "VAI, VAI!") == [] and repeated_words("NO! NO!", "NÃO! NÃO!") == []
 
 
+class FakeGrammar:
+    """LanguageTool, for the errors given: (wrong words, suggestion)."""
+
+    def __init__(self, errors):
+        self.wrong = errors
+
+    def errors(self, text):
+        from doc_translator.translators.grammar import GrammarError
+
+        found = []
+        for words, fix in self.wrong:
+            if (at := text.upper().find(words)) >= 0:
+                found.append(GrammarError(text[at : at + len(words)], "Possível erro de concordância.", [fix], at, len(words)))
+        return found
+
+    def corrected(self, text):
+        import re
+
+        for words, fix in self.wrong:
+            text = re.sub(re.escape(words), fix, text, flags=re.IGNORECASE)
+        return text
+
+
 def test_a_misspelling_left_is_spelled_as_the_checker_suggests():
     """"VILLÃO" was named and kept by the model: one letter from "VILÃO",
     LanguageTool's suggestion, it is respelled. A suggestion further away is
@@ -715,99 +738,6 @@ def test_values_with_units_are_not_translated_but_headings_are():
     assert has_words("UPGRADING MODULE FIRMWARE THROUGH THE 7700FC FRAME CONTROLLER")
 
 
-def test_a_comics_peoples_names_are_kept_and_its_common_phrases_left():
-    """People's own names stay as written ("PETER PARKER"); a character's
-    name is written as the editions do (the cast sheet), common words
-    translated."""
-    llm = FakeLLM(["Peter Parker => PERSON\nDoctor Octopus => NAME\nArtificial Arms => WORDS"])
-    texts = [
-        "PETER PARKER IS LATE!",
-        "WHERE IS PETER PARKER?",
-        "DOCTOR OCTOPUS IS STILL BREATHING!",
-        "NO ONE CAN HOLD DOCTOR OCTOPUS!",
-        "WE CAN'T REMOVE THOSE ARTIFICIAL ARMS!",
-        "THE ARTIFICIAL ARMS ADHERE TO HIM!",
-    ]
-    assert llm._comic_names(texts) == ["Peter Parker"]
-    assert "Artificial Arms" in llm.prompts[0][0]["content"]
-
-
-def test_a_comic_is_read_whole_for_its_characters_first(monkeypatch):
-    """Without knowing Spider-Man is a man, the model wrote "A SUPER-HERÓI":
-    the comic is read in parts for its characters and their genders, each
-    part completing the list, and the list goes with every batch."""
-    import doc_translator.translators.llm as llm_module
-
-    monkeypatch.setattr(llm_module, "CAST_CHARS", 30)  # two parts
-    texts = ["He is here!", "He attacks now!", "She worries about him."]
-    first = {"characters": [{"name": "Spider-Man", "gender": "male", "about": "the hero"}, {"name": "Doctor Octopus", "gender": "male", "about": "the villain"}]}
-    second = {"characters": [*first["characters"], {"name": "Aunt May", "gender": "female", "about": "Peter's aunt"}]}
-    llm = FakeLLM([json.dumps(first), json.dumps(second), json.dumps({"translations": ["Ele está aqui!", "Ele ataca agora!", "Ela se preocupa com ele."]})])
-    llm.cast = True
-    llm.translate_units([Unit(t, kind="balloon") for t in texts])
-    assert "Spider-Man: male; the hero" in llm.prompts[1][0]["content"]  # the list so far, to complete
-    batch = llm.prompts[2][1]["content"]
-    assert "words for each agree with their gender" in batch
-    assert "- Aunt May: female; Peter's aunt" in batch and "- Spider-Man: male; the hero" in batch
-
-
-def test_the_characters_names_are_written_as_the_editions_do():
-    """The names are written as the target language's editions write them
-    (the user's decision, as the human translation does: "HOMEM-ARANHA",
-    "TOCHA HUMANA"), whatever the model does in a balloon: it kept
-    "SPIDER-MAN" in one, and wrote "O FOGO DO TORCEDOR" for the Human
-    Torch called "TORCH" in another. The OCR's forms ("SPIDER MAN") count,
-    an article before a name is left out, a short form takes the word of
-    the name the fast engine gives it ("Tocha"), and people's own names
-    and roles are not terms."""
-    from doc_translator.translators.llm import names_written
-
-    texts = ["Spider Man is a joke!", "The Torch spoke today!", "It's Spider-Man, Peter Parker!", "The governor asked."]
-    cast = {"characters": [
-        {"name": "Spider-Man", "local": "Homem-Aranha", "gender": "male", "aliases": [{"written": "Peter Parker", "local": "Peter Parker"}], "proper_name": True, "about": "the hero"},
-        # Listed with its article: the texts' "Torch" is still its short form.
-        {"name": "The Human Torch", "local": "O Tocha Humana", "gender": "male", "aliases": [], "proper_name": True, "about": "a hero"},
-        {"name": "the Governor", "local": "o Governador", "gender": "male", "aliases": [], "proper_name": False, "about": "asks for help"},
-    ]}
-    answer = ["Homem-Aranha é uma piada!", "O Tocha falou hoje!", "É o Homem-Aranha, Peter Parker!", "O governador pediu."]
-    llm = FakeLLM([json.dumps(cast), json.dumps({"translations": answer})])
-    llm.cast = True
-    llm.reference = {"The torch.": "O tocha.", "Spider-Man": "Homem-Aranha", "The Human Torch": "O Tocha Humana", **dict(zip(texts, answer))}
-    result = llm.translate_units([Unit(t, kind="balloon") for t in texts])
-    assert [r.text for r in result] == answer  # no retry: the names are as the editions write them
-    batch = next(p for p in llm.prompts if "JSON array" in p[-1]["content"])
-    glossary = "\n".join(m["content"] for m in batch)
-    assert '"Spider Man" -> "Homem-Aranha"' in glossary and '"Spider-Man" -> "Homem-Aranha"' in glossary
-    assert '"Torch" -> "Tocha"' in glossary
-    assert '"Peter Parker": keep' in glossary
-    assert '"the Governor" ->' not in glossary and '"governor" ->' not in glossary  # a role: in the sheet, not a term
-    assert "- Spider-Man (Homem-Aranha): male; the hero" in glossary  # the sheet
-    assert names_written(["Dr. Octopus"], ["DR.OCTOPUS!", "DR. OCTOPUS"]) == {"DR.OCTOPUS": "Dr. Octopus", "DR. OCTOPUS": "Dr. Octopus"}
-
-
-class FakeGrammar:
-    """LanguageTool, for the errors given: (wrong words, suggestion)."""
-
-    def __init__(self, errors):
-        self.wrong = errors
-
-    def errors(self, text):
-        from doc_translator.translators.grammar import GrammarError
-
-        found = []
-        for words, fix in self.wrong:
-            if (at := text.upper().find(words)) >= 0:
-                found.append(GrammarError(text[at : at + len(words)], "Possível erro de concordância.", [fix], at, len(words)))
-        return found
-
-    def corrected(self, text):
-        import re
-
-        for words, fix in self.wrong:
-            text = re.sub(re.escape(words), fix, text, flags=re.IGNORECASE)
-        return text
-
-
 def test_a_grammar_error_is_named_to_the_model():
     """"A SUPER-HERÓI" for Spider-Man: LanguageTool finds it, the model is
     told, and writes it right."""
@@ -837,19 +767,6 @@ def test_documents_are_not_checked_for_grammar():
     llm = FakeLLM([json.dumps({"translations": ["A super-herói."]})])
     llm.grammar = FakeGrammar([("A SUPER-HERÓI", "O super-herói")])
     assert llm.translate_units([Unit("The super-hero.")])[0].text == "A super-herói."
-
-
-def test_balloons_see_the_story_around_them():
-    """A comic's balloons are short: three before them did not tell who was
-    speaking. They see about two pages before, and the balloons after."""
-    texts = [f"Line number {n} of the story!" for n in range(14)]
-    answers = [json.dumps({"translations": [f"Linha {n} da história!" for n in range(*span)]}) for span in ((0, 10), (10, 14))]
-    llm = FakeLLM(answers)
-    llm.translate_units([Unit(t, kind="balloon") for t in texts])
-    first, second = (prompt[1]["content"] for prompt in llm.prompts[-2:])
-    assert "Text that follows" in first and "Line number 13 of" in first.split("Text that follows")[1]
-    preceding = second.split("Preceding text")[1].split("Translate")[0]
-    assert all(f"Line number {n} of" in preceding for n in range(10))
 
 
 def test_a_translation_saying_something_else_is_translated_again():
@@ -912,15 +829,6 @@ def test_a_retry_for_the_meaning_may_not_leave_words_untranslated():
     assert llm.translate_units([Unit(source, kind="balloon")])[0].text == first
 
 
-def test_a_names_short_form_is_kept_too():
-    from doc_translator.translators.llm import short_forms
-
-    texts = ["They sent the Human Torch!", "Later, at the end of the Torch's lecture..."]
-    assert short_forms(["Human Torch", "Aunt May", "Spider-Man"], texts) == ["Torch"]
-    # Only the full name in the texts: no short form.
-    assert short_forms(["Human Torch"], ["They sent the Human Torch!"]) == []
-
-
 def test_a_retry_for_the_meaning_may_not_translate_a_name_kept():
     """Said again, the balloon's meaning was right but "SPIDER MAN" was
     "HOMEM-ARANHA": worse by the glossary than the first, it is not taken."""
@@ -932,69 +840,6 @@ def test_a_retry_for_the_meaning_may_not_translate_a_name_kept():
     )
     llm.reference = {source: "Quem esperava que Spider-Man se intrometesse!"}
     assert llm.translate_units([Unit(source, kind="balloon")])[0].text == first
-
-
-def test_a_thing_the_cast_sheet_calls_a_name_is_translated():
-    """The model listed "THIEVES" and "MOUSE" as characters with proper
-    names: kept, "ERA SÓ UM MOUSE". Words of the language used as things,
-    after "a" or plural, are no names; "CHARLIE", a word too, is one."""
-    from doc_translator.translators.llm import common_nouns
-
-    english = Lowercase({"mouse", "thief", "thieves", "charlie", "torch", "hulk"})
-    texts = [
-        "Relax, Charlie! It was probably just a mouse.",
-        "Mouse? You've never seen a mouse like this before!",
-        "Above the startled thieves...",
-        "The Hulk is here!",
-    ]
-    names = ["Spider-Man", "Charlie", "Mouse", "Thieves", "Hulk", "Joe"]
-    assert common_nouns(names, texts, english) == {"Mouse", "Thieves"}
-    assert common_nouns(names, texts, None) == set()
-
-
-def test_a_word_the_fast_engine_translates_is_no_name():
-    """ "FELLA" of "DON'T BE SHY, FELLA!" was kept as a name; the fast engine
-    writes it "cara", and keeps "Charlie"."""
-    llm = FakeLLM([])
-    llm._load_source_spelling = lambda: Lowercase({"fella", "charlie", "mouse"})
-    llm.reference = {"Don't be shy, fella!": "Não sejas tímido, cara!", "Relax, Charlie!": "Relaxa, Charlie!"}
-    texts = ["Don't be shy, fella!", "Relax, Charlie!", "It was just a mouse."]
-    assert llm._things(["Fella", "Charlie", "the Mouse", "Spider-Man"], texts) == {"Fella", "the Mouse"}
-
-
-def test_interjections_are_lettered_as_the_target_languages_comics_do():
-    """Left as written by the model ("OOF!", "HEY!"), a balloon kept its
-    English; as the human translation does, they are "UF!", "EI!"."""
-    from doc_translator.translators.llm import interjected
-
-    table = EN_PT_BR.comic_interjections
-    assert interjected("OOF! IT TAKES ALL MY STRENGTH!", "OOF! LEVA TODA A MINHA FORÇA!", table) == "UF! LEVA TODA A MINHA FORÇA!"
-    assert interjected("HEY! WHA--?", "HEY! WHA--?", table) == "EI! QUÊ--?"
-    assert interjected("Ow!", "Ow!", table) == "Ai!"
-    assert interjected("ow!", "Oh!", table) == "ai!"  # interjections only: from the table
-    # Only the source's: "OW" of another word, or not in the source, stays.
-    assert interjected("HOW?", "HOW?", table) == "HOW?"
-    assert interjected("LOOK!", "UH, OLHA!", table) == "UH, OLHA!"
-
-
-def test_the_storys_own_words_are_written_alike_in_every_balloon():
-    """The model wrote Doctor Octopus' arms "BRAÇOS" and "MÃOS", and left
-    "WEB" in English: the words of the story the cast sheet lists, used
-    more than once, are glossary terms."""
-    texts = ["My web! He snapped it!", "Even your web isn't quick enough!", "His mechanical arms obey!", "Look at the sky!"]
-    cast = {
-        "characters": [{"name": "Spider-Man", "local": "Homem-Aranha", "gender": "male", "aliases": [], "proper_name": True, "about": "the hero"}],
-        "terms": [{"written": "web", "local": "teia"}, {"written": "mechanical arms", "local": "tentáculos mecânicos"}, {"written": "sky", "local": "sky"}],
-    }
-    answer = ["Minha teia! Ele a partiu!", "Nem sua teia é rápida o bastante!", "Seus braços obedecem!", "Olhe o céu!"]
-    llm = FakeLLM([json.dumps(cast), json.dumps({"translations": answer})])
-    llm.cast = True
-    llm.reference = {"Spider-Man": "Homem-Aranha", "web": "teia", "mechanical arms": "tentáculos mecânicos", **dict(zip(texts, answer))}
-    assert [r.text for r in llm.translate_units([Unit(t, kind="balloon") for t in texts])] == answer
-    batch = "\n".join(m["content"] for m in next(p for p in llm.prompts if "JSON array" in p[-1]["content"]))
-    assert '"web" -> "teia"' in batch
-    assert "mechanical arms\" ->" not in batch  # used once
-    assert '"sky"' not in batch  # not translated: no term
 
 
 def test_words_left_in_english_that_the_fast_engine_translates_are_asked_again():
@@ -1009,59 +854,3 @@ def test_words_left_in_english_that_the_fast_engine_translates_are_asked_again()
     llm = FakeLLM([json.dumps({"translations": ["Ele está no hotel!"]})])
     llm.reference = {"He is in the hotel!": "Ele está no hotel!"}
     assert llm.translate_units([Unit("He is in the hotel!", kind="balloon")])[0].text == "Ele está no hotel!"
-
-
-def test_a_translation_much_longer_than_the_balloon_is_said_again_shorter():
-    """The model's translations were longer than the English (1.10 of its
-    letters; the human translation's 0.92), lettered small."""
-    source = "Watch! You'll see in a minute!"
-    long = "Observe com atenção! Você verá tudo isso em apenas um minuto!"
-    llm = FakeLLM([json.dumps({"translations": [long]}), "Você já vai ver!"])
-    llm.reference = {source: "Você já vai ver!"}
-    assert llm.translate_units([Unit(source, kind="balloon")])[0].text == "Você já vai ver!"
-    assert f"at most {len(source)} characters" in llm.prompts[-1][0]["content"]
-
-
-def test_a_comic_in_capitals_is_lettered_in_capitals():
-    """ "GOT You!" (the OCR's "You") was written "Você me tem!"."""
-    # (Its "GOT" among small letters looks like an abbreviation: retried.)
-    llm = FakeLLM([json.dumps({"translations": ["Peguei você!"]}), "Peguei você!", "Peguei você!"])
-    llm.reference = {"GOT You!": "Peguei você!"}
-    assert llm.translate_units([Unit("GOT You!", kind="balloon")])[0].text == "PEGUEI VOCÊ!"
-
-
-def test_a_name_the_model_and_the_fast_engine_write_apart_is_chosen_by_the_model():
-    """Alone, the model invented "HOMEM-AR-ANJO", and the fast engine wrote
-    "Dr. Polvo": where they agree the name is taken, where they differ the
-    model chooses among both and the name as written."""
-    llm = FakeLLM([json.dumps({"name": "Homem-Aranha"})])
-    llm.reference = {"Spider-Man": "Homem-Aranha", "Human Torch": "Tocha Humana"}
-    names = llm._confirmed_names({"Spider-Man": "Homem-Ar-Anjo", "Human Torch": "Tocha Humana"}, {"Spider-Man": "the hero"})
-    assert names == {"Spider-Man": "Homem-Aranha", "Human Torch": "Tocha Humana"}
-    assert len(llm.prompts) == 1  # one choice: the torch's names agree
-    asked = llm.prompts[0][0]["content"]
-    assert '"Homem-Ar-Anjo"; "Homem-Aranha"; "Spider-Man"' in asked and "(the hero)" in asked
-
-
-def test_a_name_holding_another_is_written_with_its_translation():
-    """Chosen one by one, the model took "Tocha" for "Torch" and
-    "Homem-Fogo" for "The Human Torch": one hero by two names. The fast
-    engine's two agree, and are taken for both."""
-    llm = FakeLLM([json.dumps({"name": "Tocha"}), json.dumps({"name": "Homem-Fogo"})])
-    llm.reference = {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
-    names = llm._confirmed_names({"Torch": "Fogo", "The Human Torch": "Homem-Fogo"}, {})
-    assert names == {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
-    # The short one kept as written ("Torch"), the long one translated.
-    llm = FakeLLM([json.dumps({"name": "Torch"}), json.dumps({"name": "A Tocha Humana"})])
-    llm.reference = {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
-    names = llm._confirmed_names({"Torch": "Torch", "The Human Torch": "O Fogo Humano"}, {})
-    assert names == {"Torch": "Tocha", "The Human Torch": "A Tocha Humana"}
-
-
-def test_the_storys_words_are_confirmed_by_the_fast_engine():
-    """Reading the cast, the model wrote "WEB" "ARANHA": a word of the
-    story the fast engine writes otherwise is chosen again by the model."""
-    llm = FakeLLM([json.dumps({"name": "teia"})])
-    llm.reference = {"web": "teia", "radiation": "radiação"}
-    assert llm._confirmed_names({"web": "aranha", "radiation": "radiação"}, {}, words=True) == {"web": "teia", "radiation": "radiação"}
-    assert "how is the word \"web\" translated" in llm.prompts[0][0]["content"]

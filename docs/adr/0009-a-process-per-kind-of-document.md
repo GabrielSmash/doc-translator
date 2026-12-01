@@ -38,6 +38,13 @@ model. A comic needs other choices than a manual:
      - `document.py`: text PDFs, layout kept;
      - `comic.py`: page images, OCR and lettering, built on `images/`.
    - The engines, glossary, cache, checks and report are shared.
+   - What a comic needs of its translation is in `translators/comic.py`
+     (`ComicStory`): the cast sheet, the characters' names as the editions
+     write them, the story's words, shorter balloons, interjections and
+     capitals. `LLMTranslator` makes one when the units are balloons and
+     asks it for the description (`brief`), the names and words
+     (`glossary`) and each translation's last touches (`shorter`,
+     `finish`); a document has none.
    - A process has its own defaults: engine and Ollama model.
 2. **Choosing the process:** `--mode auto|document|comic`.
    - `auto`: a PDF with text is a document; one with no text and page
@@ -47,7 +54,7 @@ model. A comic needs other choices than a manual:
      will be a process of their own.
 3. **Comic defaults:** the LLM engine with `qwen3:8b`. Each batch sees the
    30 balloons before it and the 6 after it (`STORY_CONTEXT`,
-   `STORY_FOLLOWING` in the LLM engine, used when the units are balloons).
+   `STORY_FOLLOWING` in `translators/comic.py`).
 4. **Context from the user:** `--context TEXT`, for the LLM engine, in any
    process.
    - The model reads it before describing the document.
@@ -61,3 +68,7 @@ model. A comic needs other choices than a manual:
   - more context for balloons and the 8b model for comics;
   - a general pipeline with an isolated process per kind of document;
   - an initial context given by the user.
+- **2026-12-01:** by the user: the comic's translation rules, mixed into the
+  LLM engine (450 of its 1712 lines), moved to `translators/comic.py`,
+  called from the engine at three points (composition, not a subclass: the
+  engine is made before the process is chosen).
