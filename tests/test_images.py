@@ -986,6 +986,8 @@ def test_prose_on_a_dark_ground_is_the_comics_text():
     blocks = balloons._prose_blocks(image, paragraph + credits)
     assert sorted(len(b.lines) for b in blocks) == [1, 1, 1, 4]
     assert all(b.open and b.textured for b in blocks)
+    # Set at one height: one OCR box is taller than the next.
+    assert len({b.print_height for b in blocks}) == 1 and blocks[0].print_height == 22
     assert [b.left for b in blocks if len(b.lines) == 1] == [True] * 3
     assert not next(b for b in blocks if len(b.lines) == 4).left
 
@@ -1006,7 +1008,7 @@ def test_print_keeps_its_case_and_its_names():
 def test_a_pages_print_is_set_at_one_size():
     """A credits list's items, each measured and sized alone, were each of a
     size (Iron Man page 2). Measured, a block's size draws nothing; and no
-    block is set larger than the one needing the smallest."""
+    block of a box is set larger than its one needing the smallest."""
     from doc_translator.images import typeset
     from doc_translator.images.ocr import TextLine
     from doc_translator.modes.comic import _print_set_alike
@@ -1024,7 +1026,52 @@ def test_a_pages_print_is_set_at_one_size():
     assert typeset.write(page, short, "Artista: Francesco Manna", 1.0, draw=False) <= 1.0
     assert not page.get_text("words")
     written = [(short, None, Unit("Artista: Francesco Manna")), (long, None, Unit("Roteiristas: Dan Slott e Christos Gage, Jr."))]
-    largest = _print_set_alike(page, written, [[], []], 1.0, None)
+    sizes = _print_set_alike(page, written, [[], []], 1.0, None)
+    assert list(sizes) == [0]  # one box
+    largest = sizes[0]
     assert short.cap_height == long.cap_height == 17.0
     assert largest == min(typeset.write(page, b, u.text, 1.0, draw=False) for b, _, u in written)
     assert typeset.write(page, short, "Artista: Francesco Manna", 1.0, largest=largest) <= largest
+
+
+def test_a_paragraph_of_print_fills_its_box_as_print_does():
+    """A recap's paragraph set as a balloon's (centered, shaped, in the
+    original lines' height) was small in the middle of its box (Iron Man
+    page 2): it is set from its box's top, in its width, its lines justified
+    and its last centered, as large as fits down to the next paragraph."""
+    from doc_translator.images import typeset
+    from doc_translator.images.ocr import TextLine
+
+    lines = [TextLine((40, 20 + 28 * i, 760, 40 + 28 * i), "the recap's line", 1.0) for i in range(3)]
+    paragraph = balloons.Balloon(
+        lines, (40, 20, 760, 130), (90, 40, 20), open=True, cap_height=14.0, textured=True, pitch=28.0
+    )
+    page = pymupdf.open().new_page(width=800, height=300)
+    typeset.prepare(page)
+    text = "Tony está vivendo seu pior pesadelo: ele acredita que é apenas uma simulação do verdadeiro Tony Stark!"
+    step = typeset.write(page, paragraph, text, 1.0)
+    assert step >= 0.9
+    # Sized by its lines' height, not by its measured "capitals" (its small
+    # letters, most of them): set by those, it was at 0.6 of its size.
+    sizes = {round(span["size"]) for block in page.get_text("dict")["blocks"] for l in block["lines"] for span in l["spans"]}
+    assert sizes == {round(20 * typeset.PRINT_SIZE_PER_LINE * step)}
+    words = page.get_text("words")
+    rows: dict[int, list] = {}
+    for x0, y0, x1, _, *_ in words:
+        rows.setdefault(round(y0), []).append((x0, x1))
+    rows_ = [sorted(row) for _, row in sorted(rows.items())]
+    assert min(y0 for _, y0, *_ in words) < 30  # from the box's top
+    first = rows_[0]
+    assert first[0][0] == pytest.approx(40, abs=1) and first[-1][1] == pytest.approx(760, abs=3)  # justified
+    if len(rows_) > 1:
+        last = rows_[-1]
+        assert abs((last[0][0] + last[-1][1]) / 2 - 400) < 3  # centered
+
+
+def test_a_word_no_list_has_is_not_cut_into_letters():
+    """A sound lettered across two lines ("SUH-" / "WEET!") is read joined,
+    "SUHWEET!": cut into "S UH WE ET", it was translated "SUH, NÓS ET!". A
+    cut leaving a letter alone that is no word is not taken."""
+    assert respace("SUHWEET!") == "SUHWEET!"
+    assert respace("THEX-RAYSSHOW") == "THE X-RAYS SHOW"
+    assert respace("IDIDIT!MYARMSDIDIT!") == "I DID IT!MY ARMS DID IT!"

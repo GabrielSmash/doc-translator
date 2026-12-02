@@ -98,6 +98,13 @@ def write(
         guide = cv2.warpAffine(guide, turn, (guide.shape[1], guide.shape[0]), flags=cv2.INTER_NEAREST)
     guide = guide > 0
     base = balloon.cap_height / CAP if balloon.cap_height else balloon.line_height * SIZE_PER_LINE
+    if balloon.textured:
+        # Print in both cases: its measured "capitals" are its small letters,
+        # most of them (its paragraphs were set at 0.6 of its size). Its
+        # lines' boxes hold its capitals and descenders.
+        base = (balloon.print_height or balloon.line_height) * PRINT_SIZE_PER_LINE
+    if balloon.textured and not balloon.left:
+        return _write_print(page, balloon, words, heavy, fonts, base, scale, largest, draw)
     blue, green, red = balloon.ink
     # Where the original text was; failing that, the middle of the room: a
     # caption's text can sit near its top, closer than the margin allows
@@ -164,6 +171,79 @@ def write(
             )
             x += sizes[index] + (0 if index + 1 < len(pieces) and pieces[index + 1][2] else space)
     return step
+
+
+# Font size for a line of print this tall (its box, from capitals to
+# descenders).
+PRINT_SIZE_PER_LINE = 0.85
+# Print's lines are justified; a gap between words this many spaces wide at
+# most, or the line is set from the left.
+MAX_GAP = 4.0
+
+
+def _write_print(page, balloon: Balloon, words, heavy, fonts, base: float, scale: float, largest: float, draw: bool):
+    """A paragraph of print set as print is: in its box's width from its top,
+    its lines justified and its last centered, at the original's line pitch;
+    the largest size whose lines fit in its box's height. Set as a balloon's
+    (centered, shaped, in the original lines' height) a recap's paragraphs
+    were small in the middle of their box (Iron Man page 2)."""
+    x0, y0, x1, y1 = balloon.box
+    width, height = x1 - x0, y1 - y0
+    best = None
+    for step in (step for step in STEPS if step <= largest + 1e-9):
+        size = base * step
+        pitch = max(balloon.pitch * step, size * LEADING)
+        widths = [font.text_length(word, fontsize=size) for font, word in zip(fonts, words)]
+        lines = _wrapped(widths, font_space := fonts[0].text_length(" ", fontsize=size), width)
+        best = (step, size, pitch, widths, font_space, lines)
+        if len(lines) * pitch <= height + (pitch - size * CAP):
+            break
+    if best is None:
+        return largest
+    step, size, pitch, widths, space, lines = best
+    if not draw:
+        return step
+    blue, green, red = balloon.ink
+    color = (red / 255, green / 255, blue / 255)
+    for row, (first, last) in enumerate(lines):
+        used = sum(widths[first:last])
+        count = last - first
+        baseline = y0 + size * CAP + row * pitch
+        gap = space
+        if row + 1 < len(lines) and count > 1 and (width - used) / (count - 1) <= MAX_GAP * space:
+            gap = (width - used) / (count - 1)
+            x = x0
+        elif row + 1 < len(lines):
+            x = x0
+        else:
+            x = x0 + (width - used - space * (count - 1)) / 2
+        for index in range(first, last):
+            page.insert_text(
+                (x * scale, baseline * scale),
+                words[index],
+                fontname=EMPHASIS_FONT_NAME if heavy[index] else FONT_NAME,
+                fontsize=size * scale,
+                color=color,
+                fill=color,
+                render_mode=2 if heavy[index] else 0,
+                border_width=EMPHASIS_OUTLINE if heavy[index] else 0,
+            )
+            x += widths[index] + gap
+    return step
+
+
+def _wrapped(widths: list[float], space: float, width: float) -> list[tuple[int, int]]:
+    """Words of `widths` in lines of `width`, each as full as it can be."""
+    lines, first, used = [], 0, 0.0
+    for index, word in enumerate(widths):
+        if index > first and used + space + word > width:
+            lines.append((first, index))
+            first, used = index, word
+        else:
+            used += (space if index > first else 0) + word
+    if widths:
+        lines.append((first, len(widths)))
+    return lines
 
 
 def hyphenator(language: str) -> Callable[[str], list[int]] | None:

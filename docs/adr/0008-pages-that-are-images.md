@@ -709,3 +709,19 @@ with the user: an informative page is worth translating.
 - **One size.** A page's print is measured as one (the median of its
   letters) and set as large as its block needing the smallest lets it be:
   each item sized alone, a list's items were each of a size.
+- **Set as print, in its box.** Set as a balloon's (centered, shaped, in
+  the original lines' height), the recap's paragraphs were small in the
+  middle of their boxes, which the original fills. A paragraph of print
+  has its box's width, from its top to the next paragraph's (a line's gap
+  kept), the last a line more than its own; its lines are justified (a gap
+  at most 4 spaces wide), its last centered, at the original's line pitch;
+  the largest size whose lines fit. It is sized by its lines' height, the
+  page's print's median (its measured "capitals" are its small letters,
+  and set by them it was at 0.6 of its size); one size per box, its block
+  needing the smallest. A box's print the translation leaves as it is (a
+  credits list's names) is lettered again with the rest, not left in
+  another font.
+
+A cut of respacing that leaves a letter alone, no word ("A", "I") and not
+before a hyphen, is not taken: the sound "SUH-WEET!", read "SUHWEET!", was
+cut "S UH WE ET" and translated "SUH, NÓS ET!".

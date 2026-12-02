@@ -74,7 +74,14 @@ def respace(text: str, languages: LanguagePair = EN_PT_BR, own: frozenset[str] =
         hyphen = text[match.end() : match.end() + 1] == "-"
         run = match.group(0)
         if run.isupper() or not any(c.islower() for c in run):
-            return " ".join(words(run, hyphen))
+            found = words(run, hyphen)
+            # A letter alone, no word ("A", "I") and not before a hyphen
+            # ("X" of "THEX-RAYS"), cut from a word no list has: the sound
+            # "SUH-WEET!" was "S UH WE ET", translated "SUH, NÓS ET!".
+            last = len(found) - 1
+            if any(len(w.strip("'")) == 1 and w.lower() not in "ai" and not (i == last and hyphen) for i, w in enumerate(found)):
+                return run
+            return " ".join(found)
         # Print, in both cases: a capital in a run starts a word
         # ("IronManCreatedby"), and a word starting with one is a name
         # ("Ballesteros", not "Ball ester os"), unless it is words of the

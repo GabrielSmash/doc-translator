@@ -90,6 +90,13 @@ class Balloon:
     # letters from the ground around them, not with one color.
     textured: bool = False
     left: bool = False  # lettered from its text's left (a list's item), not centered
+    # Print: its box's number on the page (its blocks are set at one size),
+    # and the distance between its lines' tops, in pixels.
+    box_number: int = 0
+    pitch: float = 0.0
+    # Print: the height of the page's print lines (their median: one OCR box
+    # is taller than the next, and each block was set at its own size).
+    print_height: float = 0.0
 
     @property
     def text_box(self) -> tuple[int, int, int, int]:
@@ -359,19 +366,33 @@ def _items(lines: list[TextLine]) -> list[list[TextLine]]:
 
 def _prose_blocks(image: np.ndarray, lines: list[TextLine]) -> list[Balloon]:
     """Open texts of the lines of prose on a dark ground: lines one under
-    the other in paragraphs, each written within its lines' room."""
+    the other in paragraphs, each with the room of its box's width from its
+    top to the next one's (`box`): a translation is longer, and print fills
+    its box as the original did."""
     height, width = image.shape[:2]
     no_walls = np.zeros((height, width), np.uint8)
     blocks = []
-    for group in _groups(lines, no_walls):
+    print_height = float(np.median([line.letter_height for line in lines])) if lines else 0.0
+    for number, group in enumerate(_groups(lines, no_walls), 1):
         parts = _paragraphs(group)
-        for paragraph in (item for part in parts for item in _items(part)):
+        items = [item for part in parts for item in _items(part)]
+        gx0, _, gx1, _ = _box(group)
+        tops = sorted(line.box[1] for line in group)
+        pitch = float(np.median(np.diff(tops))) if len(tops) > 1 else 0.0
+        for index, paragraph in enumerate(items):
             x0, y0, x1, y1 = _box(paragraph)
             reach = int(PROSE_ROOM * float(np.median([line.letter_height for line in paragraph])))
             room = np.zeros((height, width), bool)
             room[max(0, y0 - reach) : y1 + reach, max(0, x0 - reach) : x1 + reach] = True
             balloon = Balloon(_reading(paragraph), (x0, y0, x1, y1), (0, 0, 0), open=True, textured=True)
             balloon.left = len(paragraph) == 1 and not any(paragraph == part for part in parts)
+            balloon.box_number, balloon.pitch, balloon.print_height = number, pitch, print_height
+            if not balloon.left:
+                # To the next paragraph, a line's gap kept between them; the
+                # last, a line more than its own.
+                below = items[index + 1][0].box[1] if index + 1 < len(items) else y1 + pitch
+                gap = max(0.0, pitch - balloon.line_height)
+                balloon.box = (gx0, y0, gx1, int(below - gap) if index + 1 < len(items) else int(below))
             # Its color is its ground's: the most common around its letters.
             balloon.color = _color(image, room)
             balloon.room_mask = _solid(room)
