@@ -1075,3 +1075,12 @@ def test_a_word_no_list_has_is_not_cut_into_letters():
     assert respace("SUHWEET!") == "SUHWEET!"
     assert respace("THEX-RAYSSHOW") == "THE X-RAYS SHOW"
     assert respace("IDIDIT!MYARMSDIDIT!") == "I DID IT!MY ARMS DID IT!"
+
+
+def test_the_ocr_leaves_cores_to_the_rest_of_the_machine():
+    """On every core the desktop stalls while a comic is read, to save 3%
+    of the time; the OCR's sessions run on OCR_THREADS."""
+    engine = ocr._engine()
+    for model in (engine.text_det, engine.text_rec):
+        session = next(v for v in vars(model).values() if hasattr(v, "session")).session
+        assert session.get_session_options().intra_op_num_threads == ocr.OCR_THREADS

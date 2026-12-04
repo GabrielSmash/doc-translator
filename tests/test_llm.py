@@ -800,3 +800,13 @@ def test_words_left_in_english_that_the_fast_engine_translates_are_asked_again()
     llm = FakeLLM([json.dumps({"translations": ["Ele está no hotel!"]})])
     llm.reference = {"He is in the hotel!": "Ele está no hotel!"}
     assert llm.translate_units([Unit("He is in the hotel!", kind="balloon")])[0].text == "Ele está no hotel!"
+
+
+def test_ollama_loads_the_weights_into_memory_not_mapped():
+    """A mapped model file is paged in as it is read: slower and larger
+    (qwen3:8b 6.4 against 7.9 tokens/s, 4.0 against 3.6 GB)."""
+    llm = FakeLLM([])
+    sent = []
+    llm._request = lambda path, body: sent.append(body) or json.dumps({"message": {"content": "ok"}})
+    LLMTranslator._chat(llm, [{"role": "user", "content": "hi"}])
+    assert sent[0]["options"]["use_mmap"] is False

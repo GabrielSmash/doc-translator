@@ -831,7 +831,10 @@ class LLMTranslator:
             "stream": False,
             "think": False,
             # num_predict caps runaway generations (loops, "thinking aloud").
-            "options": {"temperature": 0, "num_predict": max_tokens},
+            # Without use_mmap the weights are read into memory once instead
+            # of paged in from the file: qwen3:8b half on a 4 GB GPU ran
+            # 6.4 -> 7.9 tokens/s, 4.0 -> 3.6 GB, loading in 4 s, not 50.
+            "options": {"temperature": 0, "num_predict": max_tokens, "use_mmap": False},
         }
         if schema:
             body["format"] = schema

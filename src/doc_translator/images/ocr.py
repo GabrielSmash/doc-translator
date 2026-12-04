@@ -33,7 +33,15 @@ def _engine():
     # Every line comes back, however unsure: one read below the engine's
     # own cut (0.5) is read again here ("US INTO ONE" read "OE", 0.48,
     # Iron Man page 4), and dropped only if still unsure (MIN_SCORE).
-    return RapidOCR(text_score=0.0)
+    return RapidOCR(
+        text_score=0.0, intra_op_num_threads=OCR_THREADS, inter_op_num_threads=1
+    )
+
+
+# Threads the OCR runs on. Left to itself it takes every core and the
+# desktop stalls; 4 read four Iron Man pages in 20.3 s against 19.7 s on
+# all 12 (2: 25.5 s), at 4 cores busy instead of 6.
+OCR_THREADS = 4
 
 
 # A line slanted this many degrees or more is lettered slanted; lettering
