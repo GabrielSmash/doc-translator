@@ -810,3 +810,5 @@ def test_ollama_loads_the_weights_into_memory_not_mapped():
     llm._request = lambda path, body: sent.append(body) or json.dumps({"message": {"content": "ok"}})
     LLMTranslator._chat(llm, [{"role": "user", "content": "hi"}])
     assert sent[0]["options"]["use_mmap"] is False
+    # Cores left to the desktop: as fast on 4 as on 6 (qwen3:8b).
+    assert sent[0]["options"]["num_thread"] <= 4
