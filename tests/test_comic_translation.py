@@ -33,17 +33,51 @@ def test_a_comic_is_read_whole_for_its_characters_first(monkeypatch):
     part completing the list, and the list goes with every batch."""
     import doc_translator.translators.comic as comic_module
 
-    monkeypatch.setattr(comic_module, "CAST_CHARS", 30)  # two parts
-    texts = ["He is here!", "He attacks now!", "She worries about him."]
+    monkeypatch.setattr(comic_module, "CAST_CHARS", 50)  # two parts
+    texts = ["Spider-Man is here!", "Doctor Octopus attacks now!", "Aunt May worries about him."]
     first = {"characters": [{"name": "Spider-Man", "gender": "male", "about": "the hero"}, {"name": "Doctor Octopus", "gender": "male", "about": "the villain"}]}
     second = {"characters": [*first["characters"], {"name": "Aunt May", "gender": "female", "about": "Peter's aunt"}]}
-    llm = FakeLLM([json.dumps(first), json.dumps(second), json.dumps({"translations": ["Ele está aqui!", "Ele ataca agora!", "Ela se preocupa com ele."]})])
+    llm = FakeLLM([json.dumps(first), json.dumps(second), json.dumps({"translations": ["Spider-Man está aqui!", "Doctor Octopus ataca agora!", "Aunt May se preocupa com ele."]})])
     llm.cast = True
     llm.translate_units([Unit(t, kind="balloon") for t in texts])
     assert "Spider-Man: male; the hero" in llm.prompts[1][0]["content"]  # the list so far, to complete
     batch = llm.prompts[2][1]["content"]
     assert "words for each agree with their gender" in batch
     assert "- Aunt May: female; Peter's aunt" in batch and "- Spider-Man: male; the hero" in batch
+
+
+def test_a_cast_cut_short_keeps_the_characters_it_gave_whole():
+    """The cast's answer outgrew its tokens and was cut: the JSON did not
+    parse, the whole list was lost and every balloon of Iron Man 019 was
+    translated without it ("ABELHA" for Wasp). The characters it gave whole
+    are kept; its fields are kept short by the answer's schema."""
+    texts = ["Wasp, Jocasta... hold the fort!", "Stark is here!"]
+    cut = '{"characters": [{"name": "Wasp", "local": "Vespa", "gender": "female", "aliases": [], "proper_name": true, "about": "a hero"}, {"name": "Jocasta", "local": "Joca'
+    llm = FakeLLM([cut, json.dumps({"translations": ["Vespa, Jocasta... aguentem!", "Stark está aqui!"]})])
+    llm.cast = True
+    llm.translate_units([Unit(t, kind="balloon") for t in texts])
+    batch = "\n".join(m["content"] for m in llm.prompts[1])
+    assert "- Wasp (Vespa): female; a hero" in batch
+
+
+def test_a_character_the_comic_does_not_name_is_left_out():
+    """Reading Iron Man 019, the 8B model listed Bruce Banner and Helen Cho,
+    who are not in it. A character is kept when the text writes its name
+    (with the OCR's spaces) or one of its words, or another name of its;
+    a name it does not write is dropped."""
+    from doc_translator.translators.checks import fold
+    from doc_translator.translators.comic import _written
+
+    text = fold("JO CASTA, WATCH OUT! HOWARD, I'M CONFUSED. STARK!")
+    cast = [
+        {"name": "Jocasta", "aliases": []},
+        {"name": "Howard Stark", "aliases": [{"written": "Mr. Stark", "local": "Sr. Stark"}]},
+        {"name": "Dr. Bruce Banner", "aliases": [{"written": "Hulk", "local": "Hulk"}]},
+        {"name": "Iron Man", "aliases": [{"written": "Stark", "local": "Stark"}, {"written": "Shellhead", "local": "Lata"}]},
+    ]
+    kept = _written(cast, text)
+    assert [c["name"] for c in kept] == ["Jocasta", "Howard Stark", "Iron Man"]
+    assert kept[1]["aliases"] == [] and kept[2]["aliases"] == [{"written": "Stark", "local": "Stark"}]
 
 
 def test_the_characters_names_are_written_as_the_editions_do():
@@ -173,7 +207,11 @@ def test_a_translation_much_longer_than_the_balloon_is_said_again_shorter():
     llm = FakeLLM([json.dumps({"translations": [long]}), "Você já vai ver!"])
     llm.reference = {source: "Você já vai ver!"}
     assert llm.translate_units([Unit(source, kind="balloon")])[0].text == "Você já vai ver!"
-    assert f"at most {len(source)} characters" in llm.prompts[-1][0]["content"]
+    asked = llm.prompts[-1][0]["content"]
+    assert f"at most {len(source)} characters" in asked
+    # Asked to "say the same", the model rewrote "YOU'VE BARELY RECOVERED"
+    # as "MAL SAÍ" (I): it is asked to cut words, keeping who speaks.
+    assert "dropping only words" in asked and "the same person in every verb" in asked
 
 
 def test_a_comic_in_capitals_is_lettered_in_capitals():

@@ -71,6 +71,15 @@ Text:
 CAST_CHARS = 6000  # text read per call
 STORY_TERM_USES = 2  # a word of the story is used this many times at least
 CAST_SIZE = 25  # characters kept in the list
+# The list is the answer's bulk: 1500 tokens cut it short ("Could not
+# read the comic's characters"), Iron Man 019 read with either model, and
+# every balloon was translated without it ("ABELHA" for Wasp). Its fields
+# are kept short by the answer's schema, and a cut answer keeps the
+# characters it gave whole.
+CAST_TOKENS = 2500
+CAST_ALIASES = 4
+CAST_ABOUT = 60  # letters saying who a character is
+CAST_TERMS = 20
 
 # Balloons read from a comic's pages (ADR 0008).
 COMIC_STYLE = (
@@ -210,11 +219,13 @@ class ComicStory:
             current += text + "\n"
         if current:
             parts.append(current)
+        everything = fold(" ".join(texts))
         schema = {
             "type": "object",
             "properties": {
                 "characters": {
                     "type": "array",
+                    "maxItems": CAST_SIZE,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -223,6 +234,7 @@ class ComicStory:
                             "gender": {"type": "string", "enum": ["male", "female", "group", "unknown"]},
                             "aliases": {
                                 "type": "array",
+                                "maxItems": CAST_ALIASES,
                                 "items": {
                                     "type": "object",
                                     "properties": {"written": {"type": "string"}, "local": {"type": "string"}},
@@ -230,13 +242,14 @@ class ComicStory:
                                 },
                             },
                             "proper_name": {"type": "boolean"},
-                            "about": {"type": "string"},
+                            "about": {"type": "string", "maxLength": CAST_ABOUT},
                         },
                         "required": ["name", "local", "gender", "aliases", "proper_name", "about"],
                     },
                 },
                 "terms": {
                     "type": "array",
+                    "maxItems": CAST_TERMS,
                     "items": {
                         "type": "object",
                         "properties": {"written": {"type": "string"}, "local": {"type": "string"}},
@@ -255,11 +268,11 @@ class ComicStory:
             if self.translator.user_context:
                 task = f"Said by the user who asked for the translation:\n{self.translator.user_context}\n\n{task}"
             try:
-                answer = json.loads(self.translator._chat([{"role": "user", "content": task}], schema=schema, max_tokens=1500))
-                cast = [c for c in answer["characters"] if str(c.get("name", "")).strip()][:CAST_SIZE] or cast
+                answer = _whole_json(self.translator._chat([{"role": "user", "content": task}], schema=schema, max_tokens=CAST_TOKENS))
+                cast = _written(answer.get("characters") or [], everything)[:CAST_SIZE] or cast
                 for term in answer.get("terms") or []:
                     written, local = str(term.get("written", "")).strip(), str(term.get("local", "")).strip()
-                    if written and local and fold(written) != fold(local):
+                    if written and local and fold(written) != fold(local) and _in_text(written, everything):
                         terms.setdefault(written, local)
             except (ValueError, KeyError, LLMError) as error:
                 log.warning("Could not read the comic's characters, part %d (%s)", number, error)
@@ -354,9 +367,14 @@ class ComicStory:
         stop = self.translator.languages.target_function_words | {fold(w) for w in self.translator._kept_words}
         before = severity(text, translation, glossary, self.translator._known, self.translator._spelling)
         copied = copied_words(text, translation) | copied_words(text, reference)
+        # Asked to "say the same" shorter, a model rewrote the balloon:
+        # "YOU'VE BARELY RECOVERED" became "MAL SAÍ" (I), "THAT'S ON YOUR
+        # LUNATIC EX" gained a debt to collect (translategemma, Iron Man
+        # 019). Asked to cut words, it keeps who speaks and what happens.
         note = (
-            f'A previous translation was too long for the balloon: "{translation}". Say the same in at '
-            f"most {len(text)} characters, as a {self.translator.languages.target} comic would."
+            f'A previous translation was too long for the balloon: "{translation}". Shorten it to at '
+            f"most {len(text)} characters, dropping only words that add nothing. Keep who speaks to "
+            "whom (I, you, he, we: the same person in every verb), who does what, and every fact."
         )
         candidate = self.translator._translate_one(text, previous, glossary, notes=[note])
         if (
@@ -490,6 +508,69 @@ def _agreeing(confirmed: dict[str, str], said: dict[str, str]) -> dict[str, str]
 
 def _holds_word(text: str, word: str) -> bool:
     return bool(re.search(rf"(?<![\w-]){re.escape(fold(word))}(?![\w-])", fold(text)))
+
+def _whole_json(answer: str) -> dict:
+    """`answer` read as JSON; one cut short (the token limit) gives what
+    it holds whole: its open strings, arrays and objects are dropped back
+    to the last complete item, and closed."""
+    try:
+        return json.loads(answer)
+    except ValueError:
+        pass
+    # Where each item ended, and the brackets open there.
+    ends: list[tuple[int, str]] = []
+    stack, quoted, escaped = [], False, False
+    for i, char in enumerate(answer):
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                quoted = False
+            continue
+        if char == '"':
+            quoted = True
+        elif char in "[{":
+            stack.append("]" if char == "[" else "}")
+        elif char in "]}" and stack:
+            stack.pop()
+            ends.append((i + 1, "".join(reversed(stack))))
+    for end, closing in reversed(ends):
+        try:
+            return json.loads(answer[:end] + closing)
+        except ValueError:
+            continue
+    raise ValueError("no JSON in the answer")
+
+
+def _in_text(name: str, text: str, by_word: bool = False) -> bool:
+    """`name` is written in `text` (folded): its letters, with or without
+    spaces and stops between them (the OCR's "JO CASTA" for "JOCASTA",
+    "DR.BHANG"), or, `by_word`, one of its words of NAME_WORD letters at
+    least ("HOWARD" for Howard Stark; not "DR.")."""
+    words = re.findall(r"[^\W_]+", fold(name))
+    letters = "".join(words)
+    wanted = [r"[\s.'-]*".join(map(re.escape, letters))] + [re.escape(w) for w in words if by_word and len(w) >= NAME_WORD]
+    return bool(words) and any(re.search(rf"(?<![^\W_]){w}(?![^\W_])", text) for w in wanted)
+
+
+NAME_WORD = 4
+
+
+def _written(characters: list, text: str) -> list[dict]:
+    """The `characters` the comic's `text` names, by their name or another
+    one, with only the names it writes: the 8B model, reading Iron Man
+    019, listed Bruce Banner and Helen Cho, who are not in it."""
+    found = []
+    for c in characters:
+        if not isinstance(c, dict) or not str(c.get("name", "")).strip():
+            continue
+        aliases = [a for a in c.get("aliases") or [] if isinstance(a, dict) and _in_text(str(a.get("written", "")), text)]
+        if _in_text(str(c["name"]), text, by_word=True) or aliases:
+            found.append({**c, "aliases": aliases})
+    return found
+
 
 def _cast_line(character: dict) -> str:
     about = str(character.get("about", "")).strip()
