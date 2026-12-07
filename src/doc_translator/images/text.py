@@ -167,7 +167,9 @@ def _as_letters(word: str, dictionary: Spelling, ranks: dict[str, int] | None) -
 
 
 # Letters of hand lettering the OCR reads for others: tried one at a time.
-LETTER_SWAPS = {"O": "D", "D": "O", "L": "I", "I": "L"}
+# A U read as an L: "MY FALLT" (Iron Man 019), cut "MY FA I LT" and
+# "HARDLY. THIS IS ALL MY FAULT." translated "QUASE..." by both models.
+LETTER_SWAPS = {"O": "D", "D": "O", "L": "IU", "I": "L"}
 # A swap is taken when it makes the run this much likelier (the sum of
 # log(rank) of its words, see _split_by_use), on runs this long.
 # On the comic, the right ones gained 20 or more ("STUDIES", "BORED WITH"),
@@ -185,7 +187,7 @@ def _one_letter_swapped(run: str, dictionary: Spelling, ranks: dict[str, int] | 
     cost, _ = _split_by_use(run, dictionary, ranks, common=COMMON, with_cost=True)
     best = None
     for index, char in enumerate(run):
-        if swap := LETTER_SWAPS.get(char):
+        for swap in LETTER_SWAPS.get(char, ""):
             candidate = run[:index] + swap + run[index + 1 :]
             candidate_cost, _ = _split_by_use(candidate, dictionary, ranks, common=COMMON, with_cost=True)
             if candidate_cost < cost - SWAP_GAIN and (best is None or candidate_cost < best[0]):

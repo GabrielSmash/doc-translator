@@ -725,3 +725,9 @@ with the user: an informative page is worth translating.
 A cut of respacing that leaves a letter alone, no word ("A", "I") and not
 before a hyphen, is not taken: the sound "SUH-WEET!", read "SUHWEET!", was
 cut "S UH WE ET" and translated "SUH, NÓS ET!".
+
+A U of hand lettering read as an L is one of the letters tried for
+another (with O and D, L and I): "MY FALLT" was cut "MY FA I LT", and
+"HARDLY. THIS IS ALL MY FAULT." translated "QUASE..." by both models.
+Of the 470 balloons read from both comics, it changed one more, for the
+better: "YOLR BETRAYALS" to "YOUR BETRAYALS".

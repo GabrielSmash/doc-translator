@@ -206,6 +206,10 @@ def test_digits_read_for_letters_are_letters_again():
     assert respace("DOYOURBESTINYOURSTUOIES!") == "DO YOUR BEST IN YOUR STUDIES!"
     assert respace("I GROW BOREOWITH THIS GAME!") == "I GROW BORED WITH THIS GAME!"
     assert respace("THEPIXOFDR.OCTOPUS! ANDIOWEYOU") == "THE PIX OF DR.OCTOPUS! AND I OWE YOU"
+    # A U read as an L (Iron Man 019): "MY FALLT" was cut "MY FA I LT", and
+    # the balloon translated "QUASE..." by both models.
+    assert respace(join(["HARDLY.", "THISISALLMY", "FALLT."])) == "HARDLY. THIS IS ALL MY FAULT."
+    assert respace("YOLRBETRAYALSDOSTING") == "YOUR BETRAYALS DO STING"
     # The price: a cents sign the OCR read as a letter (the cover's "12¢").
     assert respace("MARVEL COMICS 12t GROUP") == "MARVEL COMICS 12¢ GROUP"
     # Joined to the next line's word ("12tGROUP"), as lines ending in a
