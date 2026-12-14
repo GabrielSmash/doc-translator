@@ -20,6 +20,8 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..languages import EN_PT_BR, LanguagePair
@@ -62,6 +64,12 @@ DEFAULT_HOST = "http://localhost:11434"
 # busy for the hour a comic takes, and the desktop stalled; qwen3:8b half
 # on a 4 GB GPU wrote 8.1 tokens/s on 4, 7.7 on 6, 7.5 on 3.
 LLM_THREADS = max(1, min(4, (os.cpu_count() or 2) // 2))
+# Tokens the model reads at most, prompt and answer together. Left to
+# Ollama it depends on the GPU's memory: 4096 on a 4 GB one, where a
+# comic's longest prompt was 2740. Past it Ollama drops the prompt's start
+# without a word: a prompt this close to it is warned of.
+LLM_CONTEXT = 4096
+CONTEXT_FULL = 0.9
 CONTEXT_UNITS = 3  # preceding paragraphs shown as context
 # How much of the document the model reads to describe it: its headings and
 # its opening text, up to this many characters.
@@ -140,6 +148,18 @@ def _string_array(count: int | None = None) -> dict:
     return schema
 
 
+@dataclass
+class LLMCall:
+    """One answer of the model, as Ollama measured it."""
+
+    purpose: str  # what it was asked for: "batch", "meaning", "grammar"...
+    prompt_tokens: int
+    cached_tokens: int  # of the prompt, reused from the call before
+    prompt_seconds: float
+    tokens: int  # of the answer
+    seconds: float  # writing the answer
+
+
 class LLMTranslator:
     def __init__(
         self,
@@ -164,6 +184,7 @@ class LLMTranslator:
         # memory.
         self._all_layers_on_gpu = True
         self._progress = None
+        self.calls: list[LLMCall] = []
         # A comic's characters, names and words (comic.py): None for a
         # document.
         self._story = None
@@ -325,6 +346,7 @@ class LLMTranslator:
             brief = self._chat(
                 [{"role": "user", "content": self._format(BRIEF_PROMPT, excerpt=excerpt)}],
                 max_tokens=200,
+                purpose="describe",
             )
         except LLMError as error:
             log.warning("Could not describe the document (%s); continuing without it", error)
@@ -397,7 +419,7 @@ class LLMTranslator:
             "required": ["translation", "word"],
         }
         try:
-            answer = json.loads(self._chat([{"role": "user", "content": task}], schema=schema, max_tokens=64 + len(sentence)))
+            answer = json.loads(self._chat([{"role": "user", "content": task}], schema=schema, max_tokens=64 + len(sentence), purpose="word"))
         except (ValueError, LLMError) as error:
             log.debug("No decision for %r (%s)", word, error)
             return ""
@@ -409,7 +431,7 @@ class LLMTranslator:
         if self._brief:
             task = f"About the document:\n{self._brief}\n\n{task}"
         try:
-            return self._chat([{"role": "user", "content": task}], max_tokens=64 + 24 * lines)
+            return self._chat([{"role": "user", "content": task}], max_tokens=64 + 24 * lines, purpose="terms")
         except LLMError as error:
             log.warning("Could not decide the terminology (%s); continuing without it", error)
             return ""
@@ -446,7 +468,7 @@ class LLMTranslator:
             "required": ["translations"],
         }
         try:
-            answer = self._chat(prompt, schema=schema, max_tokens=256 + sum(len(t) for t in texts))
+            answer = self._chat(prompt, schema=schema, max_tokens=256 + sum(len(t) for t in texts), purpose="batch")
             translations = json.loads(answer)["translations"]
         except (ValueError, KeyError, LLMError) as error:
             log.debug("Batch answer unusable (%s); translating one by one", error)
@@ -661,7 +683,9 @@ class LLMTranslator:
         if english:
             task += f" Translate these words too: {', '.join(english)}."
         try:
-            answer = self._chat([{"role": "user", "content": f"{task}\n\n{self._asked(text)}"}], max_tokens=64 + len(text))
+            answer = self._chat(
+                [{"role": "user", "content": f"{task}\n\n{self._asked(text)}"}], max_tokens=64 + len(text), purpose="plain"
+            )
         except LLMError:
             return ""
         return self._match_case(text, _clean(answer, text))
@@ -728,7 +752,15 @@ class LLMTranslator:
             )
         for note in notes or []:
             prompt[0]["content"] += f"\n- {note}"
-        translation = _clean(self._chat(prompt, max_tokens=64 + len(text)), text)
+        purpose = (
+            "shorten" if notes
+            else "meaning" if drift
+            else "english" if english
+            else "grammar" if grammar
+            else "fix" if missing or invented or profane
+            else "retry"
+        )
+        translation = _clean(self._chat(prompt, max_tokens=64 + len(text), purpose=purpose), text)
         return self._match_case(text, translation)
 
     def _asked(self, text: str) -> str:
@@ -829,7 +861,7 @@ class LLMTranslator:
         raise LLMError(f"model {self.model!r} not found; run `ollama pull {self.model}`")
 
     def _chat(
-        self, messages: list[dict], schema: dict | None = None, max_tokens: int = 1024
+        self, messages: list[dict], schema: dict | None = None, max_tokens: int = 1024, purpose: str = "other"
     ) -> str:
         body = {
             "model": self.model,
@@ -840,21 +872,63 @@ class LLMTranslator:
             # Without use_mmap the weights are read into memory once instead
             # of paged in from the file: qwen3:8b half on a 4 GB GPU ran
             # 6.4 -> 7.9 tokens/s, 4.0 -> 3.6 GB, loading in 4 s, not 50.
-            "options": {"temperature": 0, "num_predict": max_tokens, "use_mmap": False, "num_thread": LLM_THREADS},
+            "options": {
+                "temperature": 0,
+                "num_predict": max_tokens,
+                "num_ctx": LLM_CONTEXT,
+                "use_mmap": False,
+                "num_thread": LLM_THREADS,
+            },
         }
         if schema:
             body["format"] = schema
         if self._all_layers_on_gpu:
             body["options"]["num_gpu"] = 999
             try:
-                return json.loads(self._request("/api/chat", body))["message"]["content"]
+                return self._answer(body, purpose)
             except LLMError as error:
                 if "memory" not in str(error).lower():
                     raise
                 log.warning("Model doesn't fit entirely on the GPU; letting Ollama split it")
                 self._all_layers_on_gpu = False
                 del body["options"]["num_gpu"]
-        return json.loads(self._request("/api/chat", body))["message"]["content"]
+        return self._answer(body, purpose)
+
+    def _answer(self, body: dict, purpose: str) -> str:
+        reply = json.loads(self._request("/api/chat", body))
+        call = LLMCall(
+            purpose,
+            reply.get("prompt_eval_count", 0),
+            reply.get("prompt_eval_cached_count", 0),
+            reply.get("prompt_eval_duration", 0) / 1e9,
+            reply.get("eval_count", 0),
+            reply.get("eval_duration", 0) / 1e9,
+        )
+        self.calls.append(call)
+        if call.prompt_tokens + body["options"]["num_predict"] > CONTEXT_FULL * LLM_CONTEXT:
+            log.warning(
+                "A prompt of %d tokens (%s) is close to the model's context of %d: Ollama drops what does not fit",
+                call.prompt_tokens, purpose, LLM_CONTEXT,
+            )
+        return reply["message"]["content"]
+
+    def usage(self) -> list[str]:
+        """Where the model's time went, by what it was asked for, most
+        time first: its calls, the prompt tokens it read (and how many it
+        reused from the call before), the tokens it wrote."""
+        by_purpose: dict[str, list[LLMCall]] = defaultdict(list)
+        for call in self.calls:
+            by_purpose[call.purpose].append(call)
+        lines = []
+        for purpose, calls in sorted(by_purpose.items(), key=lambda item: -sum(c.prompt_seconds + c.seconds for c in item[1])):
+            prompt = sum(c.prompt_tokens for c in calls)
+            cached = sum(c.cached_tokens for c in calls)
+            lines.append(
+                f"{purpose}: {len(calls)} calls, read {prompt} tokens ({100 * cached / max(prompt, 1):.0f}% reused)"
+                f" in {sum(c.prompt_seconds for c in calls):.0f} s,"
+                f" wrote {sum(c.tokens for c in calls)} in {sum(c.seconds for c in calls):.0f} s"
+            )
+        return lines
 
     def _request(self, path: str, body: dict | None) -> str:
         data = json.dumps(body).encode() if body is not None else None

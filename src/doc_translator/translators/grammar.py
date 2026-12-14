@@ -32,6 +32,9 @@ log = logging.getLogger(__name__)
 # Rule categories kept: agreement, verb forms, words in the wrong place.
 CATEGORIES = frozenset({"GRAMMAR", "SYNTAX", "CONFUSED_WORDS", "SEMANTICS", "DOC_TRANSLATOR"})
 STARTUP_SECONDS = 60
+# Java's heap at most. Left to itself it may take a quarter of the memory
+# (5.5 GB of 22); a comic's balloons, checked one by one, kept it at ~0.9 GB.
+JAVA_HEAP = "-Xmx768m"
 
 
 @dataclass
@@ -105,7 +108,7 @@ class Grammar:
             probe.bind(("127.0.0.1", 0))
             self._port = probe.getsockname()[1]
         self._process = subprocess.Popen(
-            ["java", "-cp", str(jar), "org.languagetool.server.HTTPServer", "--port", str(self._port)],
+            ["java", JAVA_HEAP, "-cp", str(jar), "org.languagetool.server.HTTPServer", "--port", str(self._port)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )

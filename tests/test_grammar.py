@@ -51,3 +51,22 @@ def test_agreement_errors_of_the_comic_are_found_and_corrected(grammar):
         assert grammar.errors(text) == [], text
     # Names, capitals and spelling are not its business here.
     assert grammar.errors("VOCÊ É IMPOTENTE, SPIDER-MAN! O PODER DO DOCTOR OCTOPUS É MAIOR!") == []
+
+
+def test_java_is_kept_to_a_heap_of_its_own(monkeypatch, tmp_path):
+    """Left to itself Java may take a quarter of the machine's memory."""
+    from doc_translator.translators import grammar as module
+
+    started = []
+
+    def popen(args, **kwargs):
+        started.append(args)
+        raise OSError("not started")
+
+    monkeypatch.setattr(module, "_install", lambda url, sha256: tmp_path / "languagetool-server.jar")
+    monkeypatch.setattr(module, "_add_rules", lambda folder, code: None)
+    monkeypatch.setattr(module.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        Grammar(EN_PT_BR)._server()
+    assert started[0][:2] == ["java", module.JAVA_HEAP]
+    assert module.JAVA_HEAP.startswith("-Xmx")

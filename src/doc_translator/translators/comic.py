@@ -268,7 +268,11 @@ class ComicStory:
             if self.translator.user_context:
                 task = f"Said by the user who asked for the translation:\n{self.translator.user_context}\n\n{task}"
             try:
-                answer = _whole_json(self.translator._chat([{"role": "user", "content": task}], schema=schema, max_tokens=CAST_TOKENS))
+                answer = _whole_json(
+                    self.translator._chat(
+                        [{"role": "user", "content": task}], schema=schema, max_tokens=CAST_TOKENS, purpose="cast"
+                    )
+                )
                 cast = _written(answer.get("characters") or [], everything)[:CAST_SIZE] or cast
                 for term in answer.get("terms") or []:
                     written, local = str(term.get("written", "")).strip(), str(term.get("local", "")).strip()
@@ -329,7 +333,7 @@ class ComicStory:
             task += " Choose one of: " + "; ".join(f'"{o}"' for o in options) + "."
             schema = {"type": "object", "properties": {"name": {"type": "string", "enum": options}}, "required": ["name"]}
             try:
-                confirmed[name] = json.loads(self.translator._chat([{"role": "user", "content": task}], schema=schema, max_tokens=64))["name"]
+                confirmed[name] = json.loads(self.translator._chat([{"role": "user", "content": task}], schema=schema, max_tokens=64, purpose="names"))["name"]
             except (ValueError, KeyError, LLMError):
                 confirmed[name] = name
             log.info("Name %r: %r chosen among %s", name, confirmed[name], options)

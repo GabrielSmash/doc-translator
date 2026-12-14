@@ -108,6 +108,7 @@ def main() -> None:
         if not (model_dir / "model.bin").is_file():
             sys.exit(f"error: no CTranslate2 model (model.bin) in {model_dir}")
         translator = OpusTranslator(model_dir, args.device, glossary, LANGUAGES)
+    engine_used = translator
     if not args.no_cache:
         translator = CachedTranslator(translator, TranslationCache(default_path()))
     try:
@@ -120,6 +121,9 @@ def main() -> None:
     except DocumentError as error:
         sys.exit(f"error: {args.input}: {error}")
 
+    if isinstance(engine_used, LLMTranslator):
+        for line in engine_used.usage():
+            log.info("Model time, %s", line)
     report = Report.from_result(result, args.input, output)
     print(f"Saved {output}")
     print(report.summary())

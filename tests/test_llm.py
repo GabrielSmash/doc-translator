@@ -17,6 +17,7 @@ class FakeLLM(LLMTranslator):
         self.cache_id = "llm|fake"
         self.user_context = ""
         self._all_layers_on_gpu = False
+        self.calls = []
         self._brief = ""
         self._names = ""
         self._kept_words = set()
@@ -66,7 +67,7 @@ class FakeLLM(LLMTranslator):
             story.read_cast = lambda texts: ""
         return story
 
-    def _chat(self, messages, schema=None, max_tokens=1024):
+    def _chat(self, messages, schema=None, max_tokens=1024, purpose="other"):
         self.prompts.append(messages)
         return next(self.answers)
 
@@ -812,3 +813,38 @@ def test_ollama_loads_the_weights_into_memory_not_mapped():
     assert sent[0]["options"]["use_mmap"] is False
     # Cores left to the desktop: as fast on 4 as on 6 (qwen3:8b).
     assert sent[0]["options"]["num_thread"] <= 4
+
+
+def test_each_answer_is_measured_by_what_it_was_asked_for():
+    """Where a run's time goes: the calls of each check, the prompt read
+    (and reused from the call before), the answer written."""
+    llm = FakeLLM([])
+    reply = {
+        "message": {"content": "ok"},
+        "prompt_eval_count": 1000,
+        "prompt_eval_cached_count": 800,
+        "prompt_eval_duration": 2_000_000_000,
+        "eval_count": 20,
+        "eval_duration": 3_000_000_000,
+    }
+    llm._request = lambda path, body: json.dumps(reply)
+    LLMTranslator._chat(llm, [{"role": "user", "content": "hi"}], purpose="grammar")
+    LLMTranslator._chat(llm, [{"role": "user", "content": "hi"}], purpose="grammar")
+    LLMTranslator._chat(llm, [{"role": "user", "content": "hi"}], purpose="batch")
+    assert llm.usage() == [
+        "grammar: 2 calls, read 2000 tokens (80% reused) in 4 s, wrote 40 in 6 s",
+        "batch: 1 calls, read 1000 tokens (80% reused) in 2 s, wrote 20 in 3 s",
+    ]
+
+
+def test_a_prompt_close_to_the_context_is_warned_of(caplog):
+    """Ollama drops a prompt's start past the context, without a word."""
+    from doc_translator.translators.llm import LLM_CONTEXT
+
+    llm = FakeLLM([])
+    sent = []
+    reply = {"message": {"content": "ok"}, "prompt_eval_count": LLM_CONTEXT - 100}
+    llm._request = lambda path, body: sent.append(body) or json.dumps(reply)
+    LLMTranslator._chat(llm, [{"role": "user", "content": "hi"}], max_tokens=200)
+    assert sent[0]["options"]["num_ctx"] == LLM_CONTEXT
+    assert "close to the model's context" in caplog.text
